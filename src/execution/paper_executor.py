@@ -188,6 +188,8 @@ class PaperTradingExecutor:
         for idx, order in enumerate(self._orders):
             if order.status != OrderStatus.OPEN or order.symbol != candle.symbol:
                 continue
+                 if candle.timestamp < order.entry_timestamp:
+                continue
 
             exit_status: OrderStatus | None = None
             raw_exit: float | None = None
