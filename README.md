@@ -1,23 +1,16 @@
 # dandelion-trade-core
 
-**Deterministic, Rule-Based Multi-Account Algorithmic Trading Engine & Non-Discretionary Execution Platform.**
-
-`dandelion-trade-core` is an open-core quantitative trading infrastructure designed to automate user-defined trading rules, evaluate multi-indicator confluence via weighted scoring, and execute orders safely across multiple user accounts without relying on generative AI or LLMs in the execution path.
+`dandelion-trade-core` is a deterministic, rule-based, non-discretionary multi-account algorithmic trading engine built for **CEX Perpetual Futures**. Market scanning, technical indicators, weighted confluence scoring, ATR-based position sizing, and execution simulation run purely on explicit math and rules—no LLMs or generative AI anywhere in the execution path.
 
 ---
 
-## Core Architectural Principles (V2)
+## Core Architecture V2 Rules
 
-1. **Zero Generative AI in the Trading Path**
-   All market scanning, signal scoring, position sizing, and order execution logic are 100% deterministic and mathematical. Large Language Models (LLMs) are strictly prohibited from making or influencing live trading decisions.
-2. **Non-Discretionary Execution Tool**
-   Users configure their own strategy weights, indicator thresholds, and risk boundaries. The engine acts strictly as an automated rule executor rather than an investment advisor.
-3. **Strict Market Isolation**
-   Market adapters are strictly isolated. Phase 1 targets **CEX Perpetual Futures** via `ccxt`. Variables unique to centralized orderbooks (e.g., Orderbook Imbalance, Funding Rates) are never mixed with AMM/DEX assumptions, and indicators like EMA 200 are blocked when historical candle depth is below 200 bars.
-4. **Liquidity-Aware Multi-Account Safety**
-   To prevent *self-front-running* and extreme slippage across multi-user batches, aggregated order volume per signal wave is strictly capped at **5% of available orderbook depth within a 0.5% spread**. Live orders are dispatched in jittered batches (`50–300ms`) using limit orders with auto-cancel timeouts.
-5. **Zero-Trust Credential Security**
-   User exchange API keys are protected via **Envelope Encryption**, require **exchange-side IP whitelisting** prior to activation, and strictly forbid withdrawal permissions.
+* **Zero Generative AI in Execution:** No LLM or generative AI in market scanning, signal scoring, or order execution.
+* **Non-Discretionary Tooling:** Acts as a deterministic execution and rule-evaluation engine configured by the user—not an investment advisor.
+* **Strict Market Isolation:** Focused strictly on **CEX Perpetual Futures** (via `ccxt`), including hard guards like returning `None` for EMA 200 when candle history has fewer than `200` bars.
+* **Multi-Account Liquidity Guardrails:** Aggregate order volume across accounts in a signal wave is capped at **5%** of available orderbook liquidity within a **0.5%** spread band, using batch splitting with **50–300 ms** random jitter and timeout limit orders to avoid self-front-running.
+* **Zero-Trust Credential Security:** Exchange credentials use **Envelope Encryption**, disallow withdrawal permissions, and require **IP Whitelisting** on the exchange.
 
 ---
 
@@ -26,60 +19,123 @@
 ```text
 dandelion-trade-core/
 ├── .github/
-│   └── agents/
-│       └── quant-architect.agent.md   # Engineering & safety rules for coding agents
+│   ├── agents/
+│   │   └── quant-architect.agent.md
+│   └── workflows/
+│       └── ci.yml
 ├── src/
+│   ├── __init__.py
+│   ├── pipeline.py
 │   ├── models/
-│   │   └── schemas.py                 # Strict Pydantic v2 data schemas
+│   │   └── schemas.py
 │   ├── indicators/
-│   │   └── talib_wrapper.py           # NaN-safe TA-Lib indicators & Orderbook Imbalance
+│   │   ├── __init__.py
+│   │   └── talib_wrapper.py
 │   ├── engine/
-│   │   └── scoring_engine.py          # Weighted Confluence Scoring Engine (0–100)
+│   │   ├── __init__.py
+│   │   └── scoring_engine.py
 │   ├── risk/
-│   │   └── position_sizer.py          # ATR position sizing & 5% liquidity depth cap
+│   │   ├── __init__.py
+│   │   └── position_sizer.py
 │   ├── execution/
-│   │   └── paper_executor.py          # Event-driven paper trading simulator
-│   ├── adapters/                      # CEX Perpetual Futures adapters (Phase 2)
-│   └── security/                      # Envelope encryption & IP whitelist checks (Phase 3)
-├── tests/                             # Deterministic pytest unit test suites
+│   │   ├── __init__.py
+│   │   └── paper_executor.py
+│   ├── adapters/                 # CEX Futures connectivity (Phase 2)
+│   └── security/                 # Envelope encryption & IP whitelist (Phase 3)
+├── tests/
+│   ├── test_indicators.py
+│   ├── test_scoring_engine.py
+│   ├── test_position_sizer.py
+│   ├── test_paper_executor.py
+│   └── test_e2e_pipeline.py
+├── .dockerignore
+├── .env.example
 ├── .gitignore
+├── Dockerfile
+├── pyproject.toml
 ├── DISCLAIMER.md
 ├── LICENSE
 ├── README.md
 └── SECURITY.md
+
 ```
 
----
 
-## 4-Phase Development Roadmap
-
-| Phase | Milestone | Key Deliverables |
-| :--- | :--- | :--- |
-| **Phase 1 (Current)** | **Core Engine & Paper Trading** | Pydantic v2 schemas, `TA-Lib` wrapper, Weighted Scoring Engine, ATR + 5% Liquidity Risk Sizer, and Paper Trading Simulator. |
-| **Phase 2** | **Live CEX Stream & Execution** | `ccxt` WebSocket market data streamer, limit/OCO order manager, and multi-account batch executor with random jitter (`50–300ms`). |
-| **Phase 3** | **Multi-Account Vault & UI** | FastAPI backend, TimescaleDB time-series storage, Envelope Encryption vault, IP whitelist verifier, and Next.js rule-builder dashboard. |
-| **Phase 4** | **Walk-Forward Evaluator** | Out-of-Sample Walk-Forward Optimization engine, fee/slippage stress testing, and quantitative performance analytics (Sharpe, Max Drawdown). |
 
 ---
 
-## Local Development Setup
+## Roadmap
 
-### Prerequisites
-- Python **3.11+**
-- System-level **TA-Lib** C library installed prior to installing Python dependencies.
+* **Phase 1 — Core Engine & Paper Trading (Completed):** Pydantic v2 schemas, TA-Lib & orderbook imbalance pipeline, weighted confluence scoring engine, liquidity-aware ATR position sizer, deterministic paper trading simulator, end-to-end pipeline orchestrator, and `pytest` suite.
 
-### Installation
+
+* **Phase 2 — Live CEX Stream & Execution:** Live CEX WebSocket streamer and `ccxt`-based batch jitter executor.
+
+
+* **Phase 3 — Multi-Account Vault & UI:** FastAPI backend, TimescaleDB, multi-account credential vault, and UI dashboard.
+
+
+* **Phase 4 — Walk-Forward Evaluator:** Walk-forward evaluator (in-sample vs. out-of-sample) and quantitative reporting with realistic fees and slippage.
+
+
+
+---
+
+## Setup & Running
+
+### 1. Clone the Repo
+
 ```bash
-git clone https://github.com<your-username>/dandelion-trade-core.git
-cd dandelion-trade-core
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-cp .env.example .env
+git clone [https://github.com/Hylmi123/Dandelion-Trade-Core.git](https://github.com/Hylmi123/Dandelion-Trade-Core.git)
+cd Dandelion-Trade-Core
+
+```
+
+### 2. Local Setup (Python 3.11+ & C TA-Lib)
+
+Make sure the C `ta-lib` library is installed on your system before installing the Python packages (`talib`, `numpy`, `pydantic`, `ccxt`, plus dev/test tools like `pytest`, `ruff`, and `mypy`).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -e ".[dev]"
+
+```
+
+### 3. Run with Docker
+
+Build the image and run the container using the root `Dockerfile`:
+
+```bash
+docker build -t dandelion-trade-core:latest .
+docker run --rm --env-file .env.example dandelion-trade-core:latest
+
+```
+
+### 4. Lint, Type Check & Tests
+
+```bash
+ruff check src tests
+mypy src
 pytest -v
+
 ```
 
 ---
 
-## License
-Licensed under the **Apache License 2.0**. See `LICENSE` and `DISCLAIMER.md` for full terms.
+## License & Disclaimers
+
+* **License:** Released under the **Apache License 2.0** (`LICENSE`).
+
+
+* **Risk Disclaimer:** Built for education, quantitative research, and deterministic simulation/execution under user configuration; see `DISCLAIMER.md` for full terms.
+
+
+* **Security Policy:** Vulnerability reporting and credential security guidelines are documented in `SECURITY.md`.
+
+
+
+```
+
+```
