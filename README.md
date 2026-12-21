@@ -86,21 +86,21 @@ dandelion-trade-core/
 ### 1. Clone the Repo
 
 ```bash
-git clone [https://github.com/Hylmi123/Dandelion-Trade-Core.git](https://github.com/Hylmi123/Dandelion-Trade-Core.git)
+git clone https://github.com/Hylmi123/Dandelion-Trade-Core.git
 cd Dandelion-Trade-Core
-
 ```
 
 ### 2. Local Setup (Python 3.11+ & C TA-Lib)
 
-Make sure the C `ta-lib` library is installed on your system before installing the Python packages (`talib`, `numpy`, `pydantic`, `ccxt`, plus dev/test tools like `pytest`, `ruff`, and `mypy`).
+Make sure the C `ta-lib` library is installed on your system before installing the Python packages:
+- **macOS (Homebrew):** `brew install ta-lib`
+- **Ubuntu/Debian:** compile `ta-lib-0.4.0-src.tar.gz` (see `Dockerfile` for exact build steps)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
-
 ```
 
 ### 3. Run with Docker
@@ -110,8 +110,9 @@ Build the image and run the container using the root `Dockerfile`:
 ```bash
 docker build -t dandelion-trade-core:latest .
 docker run --rm --env-file .env.example dandelion-trade-core:latest
-
 ```
+
+> **Note:** `.env.example` is strictly for local demos and tests—never put real exchange API keys into `.env.example` or commit `.env` files to Git.
 
 ### 4. Lint, Type Check & Tests
 
