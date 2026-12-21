@@ -1,0 +1,33 @@
+from src.fees.fee_registry import (
+    CostGateResult,
+    ExecutionRole,
+    FeeDataError,
+    FeeRegistryError,
+    FeeSyncSource,
+    TokenDiscount,
+    TradingFeesClientProtocol,
+    UnknownVenueError,
+    VenueFeeComparison,
+    VenueFeeProfile,
+    VenueFeeRegistry,
+    VenueIsolationError,
+    build_default_fee_registry,
+    evaluate_cost_gate,
+)
+
+__all__ = [
+    "CostGateResult",
+    "ExecutionRole",
+    "FeeDataError",
+    "FeeRegistryError",
+    "FeeSyncSource",
+    "TokenDiscount",
+    "TradingFeesClientProtocol",
+    "UnknownVenueError",
+    "VenueFeeComparison",
+    "VenueFeeProfile",
+    "VenueFeeRegistry",
+    "VenueIsolationError",
+    "build_default_fee_registry",
+    "evaluate_cost_gate",
+]

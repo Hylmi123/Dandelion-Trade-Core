@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from decimal import Decimal
 
 import numpy as np
 import talib
@@ -85,7 +86,9 @@ def calculate_orderbook_imbalance(
     spread_band_pct: float = 0.005,
 ) -> OrderbookImbalanceResult:
     if not math.isfinite(spread_band_pct) or spread_band_pct < 0.0:
-        raise ValueError(f"spread_band_pct must be a finite non-negative float, got {spread_band_pct!r}.")
+        raise ValueError(
+            f"spread_band_pct must be a finite non-negative float, got {spread_band_pct!r}."
+        )
 
     if len(orderbook.bids) == 0 or len(orderbook.asks) == 0:
         raise ValueError("Orderbook must contain at least one bid and one ask level.")
@@ -94,38 +97,45 @@ def calculate_orderbook_imbalance(
     best_ask = min(level.price for level in orderbook.asks)
 
     if not (_is_valid_positive_finite(best_bid) and _is_valid_positive_finite(best_ask)):
-        raise ValueError(f"Invalid best bid/ask prices: best_bid={best_bid!r}, best_ask={best_ask!r}.")
+        raise ValueError(
+            f"Invalid best bid/ask prices: best_bid={best_bid!r}, best_ask={best_ask!r}."
+        )
 
     if best_ask < best_bid:
         raise ValueError(f"Crossed orderbook: best_ask ({best_ask}) < best_bid ({best_bid}).")
 
-    mid_price = (best_bid + best_ask) / 2.0
-    min_bid_price = mid_price * (1.0 - spread_band_pct)
-    max_ask_price = mid_price * (1.0 + spread_band_pct)
+    best_bid_d = Decimal(str(best_bid))
+    best_ask_d = Decimal(str(best_ask))
+    band_d = Decimal(str(spread_band_pct))
+    mid_price_d = (best_bid_d + best_ask_d) / Decimal(2)
+    min_bid_price_d = mid_price_d * (Decimal(1) - band_d)
+    max_ask_price_d = mid_price_d * (Decimal(1) + band_d)
 
-    bid_liquidity_usdt = 0.0
+    bid_liquidity_d = Decimal(0)
     for level in orderbook.bids:
         if not (math.isfinite(level.price) and math.isfinite(level.quantity)):
             raise ValueError("Orderbook bid contains non-finite price or quantity.")
-        if level.price >= min_bid_price:
-            bid_liquidity_usdt += level.price * level.quantity
+        price_d = Decimal(str(level.price))
+        if price_d >= min_bid_price_d:
+            bid_liquidity_d += price_d * Decimal(str(level.quantity))
 
-    ask_liquidity_usdt = 0.0
+    ask_liquidity_d = Decimal(0)
     for level in orderbook.asks:
         if not (math.isfinite(level.price) and math.isfinite(level.quantity)):
             raise ValueError("Orderbook ask contains non-finite price or quantity.")
-        if level.price <= max_ask_price:
-            ask_liquidity_usdt += level.price * level.quantity
+        price_d = Decimal(str(level.price))
+        if price_d <= max_ask_price_d:
+            ask_liquidity_d += price_d * Decimal(str(level.quantity))
 
-    if bid_liquidity_usdt == 0.0 or ask_liquidity_usdt == 0.0:
+    if bid_liquidity_d == Decimal(0) or ask_liquidity_d == Decimal(0):
         imbalance: float | None = None
     else:
-        imbalance = bid_liquidity_usdt / ask_liquidity_usdt
+        imbalance = float(bid_liquidity_d / ask_liquidity_d)
 
     return OrderbookImbalanceResult(
-        mid_price=mid_price,
-        available_bid_liquidity_usdt=bid_liquidity_usdt,
-        available_ask_liquidity_usdt=ask_liquidity_usdt,
+        mid_price=float(mid_price_d),
+        available_bid_liquidity_usdt=float(bid_liquidity_d),
+        available_ask_liquidity_usdt=float(ask_liquidity_d),
         orderbook_imbalance=imbalance,
     )
 

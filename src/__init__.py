@@ -4,6 +4,6 @@ from src.pipeline import (
 )
 
 __all__ = [
-    "PipelineStepResult",
     "DeterministicTradingPipeline",
+    "PipelineStepResult",
 ]

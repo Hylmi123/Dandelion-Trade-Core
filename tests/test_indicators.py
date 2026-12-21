@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -24,7 +24,7 @@ def _make_candles(
     step_seconds: int = 60,
     base_price: float = 50000.0,
 ) -> list[Candle]:
-    base_time = start_ts or datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+    base_time = start_ts or datetime(2026, 12, 1, 0, 0, 0, tzinfo=UTC)
     candles: list[Candle] = []
     for i in range(count):
         wave = math.sin(i * 0.15) * 250.0 + (i * 12.5)
@@ -55,7 +55,7 @@ def _make_orderbook(
     bids: tuple[tuple[float, float], ...],
     asks: tuple[tuple[float, float], ...],
 ) -> OrderbookSnapshot:
-    ts = timestamp or datetime(2026, 12, 1, 0, 4, 10, tzinfo=timezone.utc)
+    ts = timestamp or datetime(2026, 12, 1, 0, 4, 10, tzinfo=UTC)
     return OrderbookSnapshot(
         symbol=symbol,
         timestamp=ts,
@@ -161,13 +161,16 @@ def test_orderbook_imbalance_and_spread_band_edges() -> None:
     assert res.available_ask_liquidity_usdt == pytest.approx(expected_ask_liq)
     assert res.orderbook_imbalance == pytest.approx(expected_bid_liq / expected_ask_liq)
 
-    # Zero liquidity inside band on ask side -> imbalance must be None
-    zero_ask_in_band_ob = _make_orderbook(
+    # Wide spread (> 1.0% total): mid_price = (999.0 + 1020.0) / 2 = 1009.5
+    # 0.5% band around mid -> [1004.4525, 1014.5475]
+    # Because (mid - best_bid) == (best_ask - mid), both levels lie outside the band.
+    wide_spread_ob = _make_orderbook(
         bids=((999.0, 2.0),),
-        asks=((1020.0, 5.0),),  # outside 0.5% band (max 1004.5)
+        asks=((1020.0, 5.0),),
     )
-    zero_res = calculate_orderbook_imbalance(zero_ask_in_band_ob, spread_band_pct=0.005)
-    assert zero_res.available_bid_liquidity_usdt == pytest.approx(1998.0)
+    zero_res = calculate_orderbook_imbalance(wide_spread_ob, spread_band_pct=0.005)
+    assert zero_res.mid_price == pytest.approx(1009.5)
+    assert zero_res.available_bid_liquidity_usdt == pytest.approx(0.0)
     assert zero_res.available_ask_liquidity_usdt == pytest.approx(0.0)
     assert zero_res.orderbook_imbalance is None
 
@@ -239,9 +242,22 @@ def test_validation_errors() -> None:
     with pytest.raises(ValueError):
         compute_indicator_payload(mismatched_candles)
 
-    # NaN price in candle
+    # NaN price in candle rejected by Pydantic schema
+    with pytest.raises(ValueError):
+        Candle(
+            symbol=candles[-1].symbol,
+            timeframe=candles[-1].timeframe,
+            timestamp=candles[-1].timestamp,
+            open=candles[-1].open,
+            high=candles[-1].high,
+            low=candles[-1].low,
+            close=float("nan"),
+            volume=candles[-1].volume,
+        )
+
+    # Bypass schema via model_construct to verify talib_wrapper's own NaN guard
     nan_candles = list(candles)
-    nan_candles[-1] = Candle(
+    nan_candles[-1] = Candle.model_construct(
         symbol=candles[-1].symbol,
         timeframe=candles[-1].timeframe,
         timestamp=candles[-1].timestamp,

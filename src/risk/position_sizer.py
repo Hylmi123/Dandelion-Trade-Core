@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from decimal import ROUND_DOWN, Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -11,6 +12,8 @@ from src.models.schemas import (
     SignalAction,
     SignalDecision,
 )
+
+_DECIMAL_ZERO = Decimal(0)
 
 
 def _is_positive_finite(value: float) -> bool:
@@ -30,6 +33,8 @@ class RiskConfig(BaseModel):
     atr_tp_multiplier: float = Field(default=3.0)
     max_orderbook_depth_pct: float = Field(default=0.05)
     min_notional_usdt: float = Field(default=10.0)
+    max_leverage: float | None = Field(default=None)
+    use_conservative_exit_liquidity: bool = Field(default=False)
 
     @model_validator(mode="after")
     def _validate_risk_parameters(self) -> RiskConfig:
@@ -42,7 +47,8 @@ class RiskConfig(BaseModel):
             0.0 < self.max_risk_per_trade_pct <= 0.10
         ):
             raise ValueError(
-                f"max_risk_per_trade_pct must be finite and within (0.0, 0.10], got {self.max_risk_per_trade_pct!r}."
+                "max_risk_per_trade_pct must be finite and within (0.0, 0.10], "
+                f"got {self.max_risk_per_trade_pct!r}."
             )
 
         if not _is_positive_finite(self.atr_sl_multiplier):
@@ -59,12 +65,18 @@ class RiskConfig(BaseModel):
             0.0 < self.max_orderbook_depth_pct <= 0.05
         ):
             raise ValueError(
-                f"max_orderbook_depth_pct must be finite and within (0.0, 0.05], got {self.max_orderbook_depth_pct!r}."
+                "max_orderbook_depth_pct must be finite and within (0.0, 0.05], "
+                f"got {self.max_orderbook_depth_pct!r}."
             )
 
         if not _is_positive_finite(self.min_notional_usdt):
             raise ValueError(
                 f"min_notional_usdt must be finite and > 0.0, got {self.min_notional_usdt!r}."
+            )
+
+        if self.max_leverage is not None and not _is_positive_finite(self.max_leverage):
+            raise ValueError(
+                f"max_leverage must be finite and > 0.0 when specified, got {self.max_leverage!r}."
             )
 
         return self
@@ -76,10 +88,13 @@ class LiquidityAwarePositionSizer:
 
     @staticmethod
     def _floor_to_step(raw_quantity: float, quantity_step: float) -> float:
-        if raw_quantity <= 0.0:
+        if not math.isfinite(raw_quantity) or raw_quantity <= 0.0:
             return 0.0
-        steps = math.floor((raw_quantity / quantity_step) + 1e-12)
-        return float(steps * quantity_step)
+        qty_dec = Decimal(str(raw_quantity))
+        step_dec = Decimal(str(quantity_step))
+        steps = (qty_dec / step_dec).to_integral_value(rounding=ROUND_DOWN)
+        floored = steps * step_dec
+        return float(floored) if floored > _DECIMAL_ZERO else 0.0
 
     @staticmethod
     def _build_rejected_result(
@@ -118,7 +133,8 @@ class LiquidityAwarePositionSizer:
 
         if decision.symbol != payload.symbol:
             raise ValueError(
-                f"Symbol mismatch between SignalDecision ('{decision.symbol}') and IndicatorPayload ('{payload.symbol}')."
+                f"Symbol mismatch between SignalDecision ('{decision.symbol}') and "
+                f"IndicatorPayload ('{payload.symbol}')."
             )
 
         safe_entry = float(payload.close_price) if _is_positive_finite(payload.close_price) else 0.0
@@ -149,7 +165,10 @@ class LiquidityAwarePositionSizer:
                 requested_notional_usdt=0.0,
                 liquidity_cap_usdt=0.0,
                 capped_by_liquidity=False,
-                rejection_reason=f"Invalid entry price (close_price={payload.close_price!r}); must be finite and > 0.0.",
+                rejection_reason=(
+                    f"Invalid entry price (close_price={payload.close_price!r}); "
+                    "must be finite and > 0.0."
+                ),
             )
 
         entry_price = float(payload.close_price)
@@ -164,7 +183,10 @@ class LiquidityAwarePositionSizer:
                 requested_notional_usdt=0.0,
                 liquidity_cap_usdt=0.0,
                 capped_by_liquidity=False,
-                rejection_reason=f"Invalid or unavailable ATR(14) ({atr!r}); cannot compute ATR-based stop loss.",
+                rejection_reason=(
+                    f"Invalid or unavailable ATR(14) ({atr!r}); "
+                    "cannot compute ATR-based stop loss."
+                ),
             )
 
         sl_distance = float(atr) * self.config.atr_sl_multiplier
@@ -194,8 +216,12 @@ class LiquidityAwarePositionSizer:
                 return self._build_rejected_result(
                     side=side,
                     entry_price=entry_price,
-                    stop_loss_price=max(0.0, stop_loss_price) if math.isfinite(stop_loss_price) else 0.0,
-                    take_profit_price=take_profit_price if math.isfinite(take_profit_price) else entry_price,
+                    stop_loss_price=max(0.0, stop_loss_price)
+                    if math.isfinite(stop_loss_price)
+                    else 0.0,
+                    take_profit_price=take_profit_price
+                    if math.isfinite(take_profit_price)
+                    else entry_price,
                     requested_notional_usdt=0.0,
                     liquidity_cap_usdt=0.0,
                     capped_by_liquidity=False,
@@ -216,8 +242,12 @@ class LiquidityAwarePositionSizer:
                 return self._build_rejected_result(
                     side=side,
                     entry_price=entry_price,
-                    stop_loss_price=stop_loss_price if math.isfinite(stop_loss_price) else entry_price,
-                    take_profit_price=max(0.0, take_profit_price) if math.isfinite(take_profit_price) else 0.0,
+                    stop_loss_price=stop_loss_price
+                    if math.isfinite(stop_loss_price)
+                    else entry_price,
+                    take_profit_price=max(0.0, take_profit_price)
+                    if math.isfinite(take_profit_price)
+                    else 0.0,
                     requested_notional_usdt=0.0,
                     liquidity_cap_usdt=0.0,
                     capped_by_liquidity=False,
@@ -254,13 +284,30 @@ class LiquidityAwarePositionSizer:
                 rejection_reason="Computed requested_notional_usdt is non-finite or <= 0.0.",
             )
 
-        relevant_liquidity = (
+        if self.config.max_leverage is not None:
+            leverage_cap_usdt = self.config.account_equity_usdt * self.config.max_leverage
+            requested_notional_usdt = min(requested_notional_usdt, leverage_cap_usdt)
+
+        entry_liquidity = (
             payload.available_ask_liquidity_usdt
             if side == OrderSide.LONG
             else payload.available_bid_liquidity_usdt
         )
-        safe_liquidity = float(relevant_liquidity) if _is_non_negative_finite(relevant_liquidity) else 0.0
-        liquidity_cap_usdt = safe_liquidity * self.config.max_orderbook_depth_pct
+        exit_liquidity = (
+            payload.available_bid_liquidity_usdt
+            if side == OrderSide.LONG
+            else payload.available_ask_liquidity_usdt
+        )
+        safe_entry_liq = float(entry_liquidity) if _is_non_negative_finite(entry_liquidity) else 0.0
+        safe_exit_liq = float(exit_liquidity) if _is_non_negative_finite(exit_liquidity) else 0.0
+        relevant_liquidity = (
+            min(safe_entry_liq, safe_exit_liq)
+            if self.config.use_conservative_exit_liquidity
+            else safe_entry_liq
+        )
+        liquidity_cap_usdt = float(
+            Decimal(str(relevant_liquidity)) * Decimal(str(self.config.max_orderbook_depth_pct))
+        )
 
         if requested_notional_usdt > liquidity_cap_usdt:
             capped_notional = liquidity_cap_usdt
@@ -271,7 +318,9 @@ class LiquidityAwarePositionSizer:
 
         raw_qty = capped_notional / entry_price
         approved_quantity = self._floor_to_step(raw_qty, quantity_step)
-        approved_notional_usdt = approved_quantity * entry_price
+        approved_notional_usdt = float(
+            Decimal(str(approved_quantity)) * Decimal(str(entry_price))
+        )
 
         if approved_quantity <= 0.0 or approved_notional_usdt < self.config.min_notional_usdt:
             return self._build_rejected_result(
@@ -283,9 +332,10 @@ class LiquidityAwarePositionSizer:
                 liquidity_cap_usdt=liquidity_cap_usdt,
                 capped_by_liquidity=capped_by_liquidity,
                 rejection_reason=(
-                    f"Approved notional ({approved_notional_usdt:.4f} USDT, qty={approved_quantity}) "
-                    f"is below exchange min_notional_usdt ({self.config.min_notional_usdt:.4f} USDT) "
-                    f"after liquidity cap ({liquidity_cap_usdt:.4f} USDT) and quantity_step ({quantity_step}) rounding."
+                    f"Approved notional ({approved_notional_usdt:.4f} USDT, "
+                    f"qty={approved_quantity}) is below exchange min_notional_usdt "
+                    f"({self.config.min_notional_usdt:.4f} USDT) after liquidity cap "
+                    f"({liquidity_cap_usdt:.4f} USDT) and quantity_step ({quantity_step}) rounding."
                 ),
             )
 

@@ -32,39 +32,49 @@ class StrategyProfile(BaseModel):
 
     @model_validator(mode="after")
     def _validate_profile_consistency(self) -> StrategyProfile:
-        if not math.isfinite(self.activation_threshold) or not (0.0 < self.activation_threshold <= 100.0):
+        if not math.isfinite(self.activation_threshold) or not (
+            0.0 < self.activation_threshold <= 100.0
+        ):
             raise ValueError(
-                f"activation_threshold must be finite and within (0.0, 100.0], got {self.activation_threshold!r}."
+                "activation_threshold must be finite and within (0.0, 100.0], "
+                f"got {self.activation_threshold!r}."
             )
 
         total_weight = 0.0
         for rule in self.rules:
             if not math.isfinite(rule.weight) or rule.weight < 0.0:
-                raise ValueError(f"Rule '{rule.rule_id}' weight must be finite and >= 0.0, got {rule.weight!r}.")
+                raise ValueError(
+                    f"Rule '{rule.rule_id}' weight must be finite and >= 0.0, got {rule.weight!r}."
+                )
 
             if not math.isfinite(rule.threshold_min):
                 raise ValueError(
-                    f"Rule '{rule.rule_id}' threshold_min must be finite, got {rule.threshold_min!r}."
+                    f"Rule '{rule.rule_id}' threshold_min must be finite, "
+                    f"got {rule.threshold_min!r}."
                 )
 
             if rule.operator == RuleOperator.BETWEEN:
                 if rule.threshold_max is None or not math.isfinite(rule.threshold_max):
                     raise ValueError(
-                        f"Rule '{rule.rule_id}' with operator 'between' requires a finite threshold_max."
+                        f"Rule '{rule.rule_id}' with operator 'between' requires a finite "
+                        "threshold_max."
                     )
-                if rule.threshold_max < rule.threshold_min:
+                if rule.threshold_max <= rule.threshold_min:
                     raise ValueError(
-                        f"Rule '{rule.rule_id}' threshold_max ({rule.threshold_max}) < threshold_min ({rule.threshold_min})."
+                        f"Rule '{rule.rule_id}' threshold_max ({rule.threshold_max}) must be "
+                        f"strictly greater than threshold_min ({rule.threshold_min})."
                     )
 
             if rule.regime != self.regime:
                 raise ValueError(
-                    f"Rule '{rule.rule_id}' regime '{rule.regime.value}' does not match profile regime '{self.regime.value}'."
+                    f"Rule '{rule.rule_id}' regime '{rule.regime.value}' does not match "
+                    f"profile regime '{self.regime.value}'."
                 )
 
             if rule.direction != self.direction:
                 raise ValueError(
-                    f"Rule '{rule.rule_id}' direction '{rule.direction}' does not match profile direction '{self.direction}'."
+                    f"Rule '{rule.rule_id}' direction '{rule.direction}' does not match "
+                    f"profile direction '{self.direction}'."
                 )
 
             self._validate_contradictory_rule(rule)
@@ -72,35 +82,55 @@ class StrategyProfile(BaseModel):
 
         if total_weight > 100.0 + _WEIGHT_TOLERANCE:
             raise ValueError(
-                f"Total rule weight ({total_weight}) exceeds maximum allowed 100.0 for profile '{self.profile_id}'."
+                f"Total rule weight ({total_weight}) exceeds maximum allowed 100.0 "
+                f"for profile '{self.profile_id}'."
             )
 
         return self
 
     def _validate_contradictory_rule(self, rule: ScoringRule) -> None:
-        if (
-            self.regime == StrategyRegime.MOMENTUM_BREAKOUT
-            and self.direction == "LONG"
-            and rule.metric == "rsi_14"
-            and rule.operator in (RuleOperator.LT, RuleOperator.LTE)
-            and rule.threshold_min <= 35.0
-        ):
-            raise ValueError(
-                f"Contradictory rule '{rule.rule_id}': MOMENTUM_BREAKOUT LONG cannot use oversold RSI filter "
-                f"({rule.operator.value} {rule.threshold_min} <= 35.0)."
-            )
+        if rule.metric != "rsi_14":
+            return
 
-        if (
-            self.regime == StrategyRegime.MEAN_REVERSION
-            and self.direction == "LONG"
-            and rule.metric == "rsi_14"
-            and rule.operator in (RuleOperator.GT, RuleOperator.GTE)
-            and rule.threshold_min > 65.0
-        ):
-            raise ValueError(
-                f"Contradictory rule '{rule.rule_id}': MEAN_REVERSION LONG cannot chase overbought RSI filter "
-                f"({rule.operator.value} {rule.threshold_min} > 65.0)."
-            )
+        if self.regime == StrategyRegime.MOMENTUM_BREAKOUT:
+            if (
+                self.direction == "LONG"
+                and rule.operator in (RuleOperator.LT, RuleOperator.LTE)
+                and rule.threshold_min <= 35.0
+            ):
+                raise ValueError(
+                    f"Contradictory rule '{rule.rule_id}': MOMENTUM_BREAKOUT LONG cannot use "
+                    f"oversold RSI filter ({rule.operator.value} {rule.threshold_min} <= 35.0)."
+                )
+            if (
+                self.direction == "SHORT"
+                and rule.operator in (RuleOperator.GT, RuleOperator.GTE)
+                and rule.threshold_min >= 65.0
+            ):
+                raise ValueError(
+                    f"Contradictory rule '{rule.rule_id}': MOMENTUM_BREAKOUT SHORT cannot use "
+                    f"overbought RSI filter ({rule.operator.value} {rule.threshold_min} >= 65.0)."
+                )
+
+        if self.regime == StrategyRegime.MEAN_REVERSION:
+            if (
+                self.direction == "LONG"
+                and rule.operator in (RuleOperator.GT, RuleOperator.GTE)
+                and rule.threshold_min > 65.0
+            ):
+                raise ValueError(
+                    f"Contradictory rule '{rule.rule_id}': MEAN_REVERSION LONG cannot chase "
+                    f"overbought RSI filter ({rule.operator.value} {rule.threshold_min} > 65.0)."
+                )
+            if (
+                self.direction == "SHORT"
+                and rule.operator in (RuleOperator.LT, RuleOperator.LTE)
+                and rule.threshold_min < 35.0
+            ):
+                raise ValueError(
+                    f"Contradictory rule '{rule.rule_id}': MEAN_REVERSION SHORT cannot chase "
+                    f"oversold RSI filter ({rule.operator.value} {rule.threshold_min} < 35.0)."
+                )
 
 
 class WeightedScoringEngine:
@@ -115,7 +145,11 @@ class WeightedScoringEngine:
             if not math.isfinite(payload.ema_200) or payload.ema_200 == 0.0:
                 return None, "Metric 'price_vs_ema200_pct' has invalid ema_200 value"
             val = ((payload.close_price - payload.ema_200) / payload.ema_200) * 100.0
-            return (val, None) if math.isfinite(val) else (None, "Metric 'price_vs_ema200_pct' is non-finite")
+            return (
+                (val, None)
+                if math.isfinite(val)
+                else (None, "Metric 'price_vs_ema200_pct' is non-finite")
+            )
 
         if metric == "price_vs_ema50_pct":
             if payload.ema_50 is None:
@@ -123,7 +157,11 @@ class WeightedScoringEngine:
             if not math.isfinite(payload.ema_50) or payload.ema_50 == 0.0:
                 return None, "Metric 'price_vs_ema50_pct' has invalid ema_50 value"
             val = ((payload.close_price - payload.ema_50) / payload.ema_50) * 100.0
-            return (val, None) if math.isfinite(val) else (None, "Metric 'price_vs_ema50_pct' is non-finite")
+            return (
+                (val, None)
+                if math.isfinite(val)
+                else (None, "Metric 'price_vs_ema50_pct' is non-finite")
+            )
 
         if metric == "rsi_14":
             if payload.rsi_14 is None or not math.isfinite(payload.rsi_14):
@@ -136,7 +174,9 @@ class WeightedScoringEngine:
             return float(payload.adx_14), None
 
         if metric == "orderbook_imbalance":
-            if payload.orderbook_imbalance is None or not math.isfinite(payload.orderbook_imbalance):
+            if payload.orderbook_imbalance is None or not math.isfinite(
+                payload.orderbook_imbalance
+            ):
                 return None, "Metric 'orderbook_imbalance' is unavailable (None)"
             return float(payload.orderbook_imbalance), None
 
@@ -161,10 +201,13 @@ class WeightedScoringEngine:
 
     def evaluate(self, payload: IndicatorPayload) -> SignalDecision:
         if not math.isfinite(payload.close_price) or payload.close_price <= 0.0:
-            raise ValueError(f"IndicatorPayload close_price must be positive and finite, got {payload.close_price!r}.")
+            raise ValueError(
+                f"IndicatorPayload close_price must be positive and finite, "
+                f"got {payload.close_price!r}."
+            )
 
         details: list[RuleEvaluationDetail] = []
-        total_score = 0.0
+        raw_total_score = 0.0
 
         for rule in self.profile.rules:
             observed, unavailable_reason = self._extract_metric(payload, rule.metric)
@@ -185,12 +228,18 @@ class WeightedScoringEngine:
 
             passed = self._evaluate_operator(observed, rule)
             points_awarded = max_pts if passed else 0.0
-            total_score += points_awarded
+            raw_total_score += points_awarded
 
             if passed:
-                reason = f"Passed: {rule.metric}={observed:.6f} satisfies {rule.operator.value} {rule.threshold_min}"
+                reason = (
+                    f"Passed: {rule.metric}={observed:.6f} satisfies "
+                    f"{rule.operator.value} {rule.threshold_min}"
+                )
             else:
-                reason = f"Failed: {rule.metric}={observed:.6f} did not satisfy {rule.operator.value} {rule.threshold_min}"
+                reason = (
+                    f"Failed: {rule.metric}={observed:.6f} did not satisfy "
+                    f"{rule.operator.value} {rule.threshold_min}"
+                )
 
             details.append(
                 RuleEvaluationDetail(
@@ -203,6 +252,8 @@ class WeightedScoringEngine:
                 )
             )
 
+        # Guard against floating-point overshoot (e.g., 100.0000004 > 100.0 schema bound).
+        total_score = min(100.0, max(0.0, raw_total_score))
         threshold = float(self.profile.activation_threshold)
         if total_score >= threshold:
             action = SignalAction.BUY if self.profile.direction == "LONG" else SignalAction.SELL

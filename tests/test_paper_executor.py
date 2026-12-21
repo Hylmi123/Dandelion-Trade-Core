@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -36,7 +36,7 @@ def _make_decision(
         decision_id=uuid4(),
         market_type=MarketType.CEX_PERPETUAL_FUTURES,
         symbol=symbol,
-        timestamp=timestamp or datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+        timestamp=timestamp or datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
         regime=regime,
         action=action,
         total_score=total_score,
@@ -112,7 +112,7 @@ def test_long_cycle_to_take_profit_exact_fees_slippage_and_pnl() -> None:
     )
     executor = PaperTradingExecutor(config)
 
-    entry_ts = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+    entry_ts = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
     tp_ts = entry_ts + timedelta(minutes=1)
 
     entry_price = 50000.0
@@ -208,7 +208,7 @@ def test_short_cycle_to_stop_loss_exact_fees_slippage_and_drawdown() -> None:
     )
     executor = PaperTradingExecutor(config)
 
-    entry_ts = datetime(2026, 12, 14, 13, 0, 0, tzinfo=timezone.utc)
+    entry_ts = datetime(2026, 12, 14, 13, 0, 0, tzinfo=UTC)
     sl_ts = entry_ts + timedelta(minutes=2)
 
     entry_price = 40000.0
@@ -284,7 +284,7 @@ def test_intrabar_worst_case_sl_wins_when_both_sl_and_tp_touched() -> None:
             slippage_bps=2.0,
         )
     )
-    entry_ts = datetime(2026, 12, 14, 14, 0, 0, tzinfo=timezone.utc)
+    entry_ts = datetime(2026, 12, 14, 14, 0, 0, tzinfo=UTC)
     decision = _make_decision(action=SignalAction.BUY, timestamp=entry_ts)
     sizing = _make_sizing(
         approved=True,
@@ -318,7 +318,7 @@ def test_idempotency_and_order_submission_validation_errors() -> None:
             allow_multiple_open_per_symbol=False,
         )
     )
-    ts = datetime(2026, 12, 14, 15, 0, 0, tzinfo=timezone.utc)
+    ts = datetime(2026, 12, 14, 15, 0, 0, tzinfo=UTC)
 
     # 1. Unapproved sizing rejected
     unapproved_decision = _make_decision(timestamp=ts)
@@ -361,7 +361,7 @@ def test_performance_summary_mixed_wins_and_losses() -> None:
         allow_multiple_open_per_symbol=False,
     )
     executor = PaperTradingExecutor(config)
-    base_ts = datetime(2026, 12, 14, 16, 0, 0, tzinfo=timezone.utc)
+    base_ts = datetime(2026, 12, 14, 16, 0, 0, tzinfo=UTC)
 
     # Trade 1: LONG -> TP (+150 gross - fees)
     d1 = _make_decision(action=SignalAction.BUY, timestamp=base_ts)

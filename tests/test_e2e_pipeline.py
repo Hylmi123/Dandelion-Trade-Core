@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -27,7 +27,7 @@ def _build_trending_candles(
     start_price: float = 40000.0,
     drift_per_bar: float = 55.0,
 ) -> list[Candle]:
-    base_time = start_ts or datetime(2026, 12, 14, 0, 0, 0, tzinfo=timezone.utc)
+    base_time = start_ts or datetime(2026, 12, 14, 0, 0, 0, tzinfo=UTC)
     candles: list[Candle] = []
     for i in range(count):
         close_p = start_price + (i * drift_per_bar)
@@ -231,14 +231,16 @@ def test_full_e2e_cycle_entry_duplicate_skip_and_take_profit_exit() -> None:
     # 2. Next candle still satisfies BUY condition while position is OPEN -> skipped (no duplicate open)
     next_ts = entry_candles[-1].timestamp + timedelta(minutes=1)
     safe_mid_price = (opened_order.entry_price + tp_target) / 2.0
+    repeat_open = entry_candles[-1].close
+    repeat_close = entry_candles[-1].close
     repeat_buy_candle = Candle(
         symbol=entry_candles[-1].symbol,
         timeframe=entry_candles[-1].timeframe,
         timestamp=next_ts,
-        open=entry_candles[-1].close,
-        high=safe_mid_price + 20.0,
-        low=max(sl_target + 50.0, safe_mid_price - 20.0),
-        close=entry_candles[-1].close,
+        open=repeat_open,
+        high=max(repeat_open, repeat_close, safe_mid_price + 20.0),
+        low=min(repeat_open, repeat_close, max(sl_target + 50.0, safe_mid_price - 20.0)),
+        close=repeat_close,
         volume=150.0,
     )
     repeat_candles = [*entry_candles, repeat_buy_candle]

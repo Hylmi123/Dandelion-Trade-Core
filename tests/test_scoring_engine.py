@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -35,7 +35,7 @@ def _make_payload(
 ) -> IndicatorPayload:
     return IndicatorPayload(
         symbol=symbol,
-        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
         candle_count=candle_count,
         close_price=close_price,
         ema_50=ema_50,

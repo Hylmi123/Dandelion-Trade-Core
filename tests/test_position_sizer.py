@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -31,7 +31,7 @@ def _make_decision(
         decision_id=uuid4(),
         market_type=MarketType.CEX_PERPETUAL_FUTURES,
         symbol=symbol,
-        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
         regime=regime,
         action=action,
         total_score=total_score,
@@ -52,7 +52,7 @@ def _make_payload(
 ) -> IndicatorPayload:
     return IndicatorPayload(
         symbol=symbol,
-        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
         candle_count=candle_count,
         close_price=close_price,
         ema_50=49800.0,

@@ -4,6 +4,6 @@ from src.risk.position_sizer import (
 )
 
 __all__ = [
-    "RiskConfig",
     "LiquidityAwarePositionSizer",
+    "RiskConfig",
 ]

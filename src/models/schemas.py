@@ -1,11 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _ensure_utc_datetime(value: datetime, field_name: str) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must be a timezone-aware UTC datetime, got {value!r}.")
+    return value.astimezone(UTC)
 
 
 class MarketType(str, Enum):
@@ -72,6 +78,11 @@ class Candle(BaseModel):
     close: float = Field(..., gt=0.0)
     volume: float = Field(..., ge=0.0)
 
+    @field_validator("timestamp")
+    @classmethod
+    def validate_utc_timestamp(cls, value: datetime) -> datetime:
+        return _ensure_utc_datetime(value, "Candle.timestamp")
+
     @model_validator(mode="after")
     def validate_ohlc_bounds(self) -> Candle:
         if self.high < max(self.open, self.close, self.low):
@@ -100,13 +111,32 @@ class OrderbookSnapshot(BaseModel):
     bids: tuple[OrderbookLevel, ...] = Field(..., min_length=1)
     asks: tuple[OrderbookLevel, ...] = Field(..., min_length=1)
 
+    @field_validator("timestamp")
+    @classmethod
+    def validate_utc_timestamp(cls, value: datetime) -> datetime:
+        return _ensure_utc_datetime(value, "OrderbookSnapshot.timestamp")
+
     @model_validator(mode="after")
-    def validate_spread_sanity(self) -> OrderbookSnapshot:
+    def validate_spread_and_ordering(self) -> OrderbookSnapshot:
+        for idx in range(1, len(self.bids)):
+            if self.bids[idx].price > self.bids[idx - 1].price:
+                raise ValueError(
+                    f"Orderbook bids must be sorted descending: index {idx - 1} "
+                    f"({self.bids[idx - 1].price}) < index {idx} ({self.bids[idx].price})."
+                )
+        for idx in range(1, len(self.asks)):
+            if self.asks[idx].price < self.asks[idx - 1].price:
+                raise ValueError(
+                    f"Orderbook asks must be sorted ascending: index {idx - 1} "
+                    f"({self.asks[idx - 1].price}) > index {idx} ({self.asks[idx].price})."
+                )
+
         best_bid = self.bids[0].price
         best_ask = self.asks[0].price
         if best_bid >= best_ask:
             raise ValueError(
-                f"Crossed or locked orderbook detected: best_bid ({best_bid}) >= best_ask ({best_ask})."
+                f"Crossed or locked orderbook detected: best_bid ({best_bid}) >= "
+                f"best_ask ({best_ask})."
             )
         return self
 
@@ -132,6 +162,11 @@ class IndicatorPayload(BaseModel):
     )
     available_ask_liquidity_usdt: float = Field(..., ge=0.0)
     available_bid_liquidity_usdt: float = Field(..., ge=0.0)
+
+    @field_validator("timestamp")
+    @classmethod
+    def validate_utc_timestamp(cls, value: datetime) -> datetime:
+        return _ensure_utc_datetime(value, "IndicatorPayload.timestamp")
 
 
 class ScoringRule(BaseModel):
@@ -194,6 +229,11 @@ class SignalDecision(BaseModel):
     breakdown: tuple[RuleEvaluationDetail, ...]
     rejection_reason: str | None = None
 
+    @field_validator("timestamp")
+    @classmethod
+    def validate_utc_timestamp(cls, value: datetime) -> datetime:
+        return _ensure_utc_datetime(value, "SignalDecision.timestamp")
+
 
 class PositionSizingResult(BaseModel):
     """Output of the liquidity-aware ATR position sizer."""
@@ -234,3 +274,15 @@ class PaperOrder(BaseModel):
     exit_price: float | None = Field(default=None, gt=0.0)
     exit_fee_usdt: float = Field(default=0.0, ge=0.0)
     realized_pnl_usdt: float = Field(default=0.0)
+
+    @field_validator("entry_timestamp")
+    @classmethod
+    def validate_entry_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc_datetime(value, "PaperOrder.entry_timestamp")
+
+    @field_validator("exit_timestamp")
+    @classmethod
+    def validate_exit_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return _ensure_utc_datetime(value, "PaperOrder.exit_timestamp")

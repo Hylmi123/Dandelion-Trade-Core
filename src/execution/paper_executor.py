@@ -32,6 +32,8 @@ class PaperExecutionConfig(BaseModel):
     taker_fee_rate: float = Field(default=0.0005)
     maker_fee_rate: float = Field(default=0.0002)
     slippage_bps: float = Field(default=2.0)
+    stop_loss_slippage_bps: float | None = Field(default=None)
+    apply_slippage_to_maker_tp: bool = Field(default=True)
     allow_multiple_open_per_symbol: bool = Field(default=False)
 
     @model_validator(mode="after")
@@ -51,6 +53,13 @@ class PaperExecutionConfig(BaseModel):
         if not _is_non_negative_finite(self.slippage_bps):
             raise ValueError(
                 f"slippage_bps must be finite and >= 0.0, got {self.slippage_bps!r}."
+            )
+        if self.stop_loss_slippage_bps is not None and not _is_non_negative_finite(
+            self.stop_loss_slippage_bps
+        ):
+            raise ValueError(
+                "stop_loss_slippage_bps must be finite and >= 0.0 when specified, "
+                f"got {self.stop_loss_slippage_bps!r}."
             )
         return self
 
@@ -100,11 +109,14 @@ class PaperTradingExecutor:
         ):
             raise ValueError(
                 f"Cannot submit unapproved or zero-sized position: approved={sizing.approved}, "
-                f"approved_quantity={sizing.approved_quantity}, approved_notional_usdt={sizing.approved_notional_usdt}."
+                f"approved_quantity={sizing.approved_quantity}, "
+                f"approved_notional_usdt={sizing.approved_notional_usdt}."
             )
 
         if not _is_positive_finite(sizing.entry_price):
-            raise ValueError(f"Invalid entry_price ({sizing.entry_price!r}); must be finite and > 0.0.")
+            raise ValueError(
+                f"Invalid entry_price ({sizing.entry_price!r}); must be finite and > 0.0."
+            )
 
         if not (
             _is_positive_finite(sizing.stop_loss_price)
@@ -130,18 +142,22 @@ class PaperTradingExecutor:
             if not (sizing.stop_loss_price < exec_entry_price < sizing.take_profit_price):
                 raise ValueError(
                     f"Invalid LONG execution entry price ({exec_entry_price}): must satisfy "
-                    f"stop_loss_price ({sizing.stop_loss_price}) < entry < take_profit_price ({sizing.take_profit_price})."
+                    f"stop_loss_price ({sizing.stop_loss_price}) < entry < "
+                    f"take_profit_price ({sizing.take_profit_price})."
                 )
         else:
             exec_entry_price = sizing.entry_price * (1.0 - slip_factor)
             if not (sizing.take_profit_price < exec_entry_price < sizing.stop_loss_price):
                 raise ValueError(
                     f"Invalid SHORT execution entry price ({exec_entry_price}): must satisfy "
-                    f"take_profit_price ({sizing.take_profit_price}) < entry < stop_loss_price ({sizing.stop_loss_price})."
+                    f"take_profit_price ({sizing.take_profit_price}) < entry < "
+                    f"stop_loss_price ({sizing.stop_loss_price})."
                 )
 
         if not _is_positive_finite(exec_entry_price):
-            raise ValueError(f"Computed exec_entry_price ({exec_entry_price!r}) is not positive finite.")
+            raise ValueError(
+                f"Computed exec_entry_price ({exec_entry_price!r}) is not positive finite."
+            )
 
         exec_notional = exec_entry_price * sizing.approved_quantity
         entry_fee_usdt = exec_notional * self.config.taker_fee_rate
@@ -182,13 +198,23 @@ class PaperTradingExecutor:
                 f"low={candle.low}, high={candle.high}."
             )
 
-        slip_factor = self.config.slippage_bps / _BPS_DIVISOR
+        sl_slip_bps = (
+            self.config.slippage_bps
+            if self.config.stop_loss_slippage_bps is None
+            else self.config.stop_loss_slippage_bps
+        )
+        sl_slip_factor = sl_slip_bps / _BPS_DIVISOR
+        tp_slip_factor = (
+            self.config.slippage_bps / _BPS_DIVISOR
+            if self.config.apply_slippage_to_maker_tp
+            else 0.0
+        )
         closed_orders: list[PaperOrder] = []
 
         for idx, order in enumerate(self._orders):
             if order.status != OrderStatus.OPEN or order.symbol != candle.symbol:
                 continue
-                 if candle.timestamp < order.entry_timestamp:
+            if candle.timestamp < order.entry_timestamp:
                 continue
 
             exit_status: OrderStatus | None = None
@@ -212,13 +238,17 @@ class PaperTradingExecutor:
             if exit_status is None or raw_exit is None:
                 continue
 
+            exit_slip_factor = (
+                sl_slip_factor if exit_status == OrderStatus.CLOSED_SL else tp_slip_factor
+            )
+
             if order.side == OrderSide.LONG:
-                exec_exit_price = raw_exit * (1.0 - slip_factor)
+                exec_exit_price = raw_exit * (1.0 - exit_slip_factor)
                 if not math.isfinite(exec_exit_price) or exec_exit_price <= 0.0:
                     raise ValueError(f"Invalid LONG exec_exit_price ({exec_exit_price!r}).")
                 gross_pnl_usdt = (exec_exit_price - order.entry_price) * order.quantity
             else:
-                exec_exit_price = raw_exit * (1.0 + slip_factor)
+                exec_exit_price = raw_exit * (1.0 + exit_slip_factor)
                 if not math.isfinite(exec_exit_price) or exec_exit_price <= 0.0:
                     raise ValueError(f"Invalid SHORT exec_exit_price ({exec_exit_price!r}).")
                 gross_pnl_usdt = (order.entry_price - exec_exit_price) * order.quantity
@@ -253,8 +283,7 @@ class PaperTradingExecutor:
             elif realized_pnl_usdt < 0.0:
                 self._losing_trades += 1
 
-            if self._current_balance_usdt > self._peak_balance_usdt:
-                self._peak_balance_usdt = self._current_balance_usdt
+            self._peak_balance_usdt = max(self._peak_balance_usdt, self._current_balance_usdt)
 
             if self._peak_balance_usdt > 0.0:
                 drawdown_pct = (
@@ -262,8 +291,7 @@ class PaperTradingExecutor:
                     / self._peak_balance_usdt
                 ) * 100.0
                 clamped_dd = min(100.0, max(0.0, drawdown_pct))
-                if clamped_dd > self._max_drawdown_pct:
-                    self._max_drawdown_pct = clamped_dd
+                self._max_drawdown_pct = max(self._max_drawdown_pct, clamped_dd)
 
         return closed_orders
 
