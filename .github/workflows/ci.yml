@@ -1,4 +1,4 @@
-name: CI - Deterministic Core & Tests
+name: CI
 
 on:
   push:
@@ -7,43 +7,32 @@ on:
     branches: ["main"]
 
 jobs:
-  verify:
+  test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
           cache: "pip"
 
-      - name: Install system dependencies and compile TA-Lib C library
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential wget
-          wget -q https://sourceforge.net
-          tar -xzf ta-lib-0.4.0-src.tar.gz
-          cd ta-lib
-          ./configure --prefix=/usr
-          make -j"$(nproc)"
-          sudo make install
-          sudo ldconfig
-          cd ..
-          rm -rf ta-lib ta-lib-0.4.0-src.tar.gz
-
-      - name: Install package and dev dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run Ruff linter
+      - name: Lint (ruff)
         run: ruff check src tests
 
-      - name: Run Mypy strict type check
+      - name: Type check (mypy)
         run: mypy src
 
-      - name: Run Pytest unit and E2E test suites
+      - name: Test (pytest)
         run: pytest -v
