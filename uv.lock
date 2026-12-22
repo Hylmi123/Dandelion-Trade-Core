@@ -811,7 +811,7 @@ wheels = [
 
 [[package]]
 name = "dandelion-trade-core"
-version = "0.3.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "ccxt" },
