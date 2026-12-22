@@ -1,18 +1,25 @@
 import hashlib
 import hmac
+import logging
+import re
+import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from src.engine.scoring_engine import StrategyProfile
 from src.execution.live_executor import CircuitBreaker, ExecutionTelemetry
+from src.observability.logging import reset_correlation_id, set_correlation_id
+from src.observability.metrics import MetricsRegistry
 from src.security.vault import (
     AuditAction,
     CredentialNotFoundError,
@@ -31,7 +38,9 @@ from src.storage.repositories import AuditStorageProtocol
 ClockFn = Callable[[], datetime]
 
 _RESET_CONFIRMATION_PHRASE = "CONFIRM_RESET"
+_REQUEST_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 _bearer_scheme = HTTPBearer(auto_error=False)
+_api_logger = logging.getLogger("dandelion_trade_core.api")
 
 
 class UserRole(str, Enum):
@@ -72,6 +81,7 @@ class ControlPlaneConfig(BaseModel):
     rate_limit_requests: int = Field(default=60, gt=0)
     rate_limit_window_seconds: int = Field(default=60, gt=0)
     allowed_origins: tuple[str, ...] = ()
+    metrics_require_auth: bool = False
 
 
 class StoreCredentialRequest(BaseModel):
@@ -146,6 +156,16 @@ class StatusResponse(BaseModel):
     checked_at: datetime
 
 
+class ReadinessResponse(BaseModel):
+    """Readiness probe status checking storage and circuit breaker state."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: str
+    global_entry_allowed: bool
+    audit_counts: dict[str, int]
+
+
 class SlidingWindowRateLimiter:
     """In-memory per-key sliding-window rate limiter with injectable clock."""
 
@@ -193,6 +213,14 @@ def _match_principal(
     return matched
 
 
+def _resolve_request_id(raw_header: str | None) -> str:
+    if raw_header is not None:
+        stripped = raw_header.strip()
+        if _REQUEST_ID_SAFE_RE.match(stripped):
+            return stripped
+    return uuid4().hex
+
+
 def create_control_plane_app(
     *,
     config: ControlPlaneConfig,
@@ -200,9 +228,11 @@ def create_control_plane_app(
     circuit_breaker: CircuitBreaker,
     storage: AuditStorageProtocol,
     clock: ClockFn | None = None,
+    metrics_registry: MetricsRegistry | None = None,
 ) -> FastAPI:
     """Create a hardened FastAPI control plane (non-discretionary; zero manual trade endpoints)."""
     time_source: ClockFn = clock or _utc_now
+    metrics: MetricsRegistry = metrics_registry or MetricsRegistry()
     rate_limiter = SlidingWindowRateLimiter(
         max_requests=config.rate_limit_requests,
         window_seconds=config.rate_limit_window_seconds,
@@ -212,7 +242,7 @@ def create_control_plane_app(
 
     app = FastAPI(
         title="dandelion-trade-core Control Plane",
-        version="0.3.0",
+        version="0.3.1",
         docs_url=None,
         redoc_url=None,
     )
@@ -223,8 +253,43 @@ def create_control_plane_app(
             allow_origins=list(config.allowed_origins),
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         )
+
+    @app.middleware("http")
+    async def observability_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        req_id = _resolve_request_id(request.headers.get("X-Request-ID"))
+        token = set_correlation_id(req_id)
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = req_id
+            return response
+        finally:
+            duration_ms = (time.perf_counter() - started) * 1000.0
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", request.url.path)
+            metrics.record_http_request(
+                method=request.method,
+                path=str(route_path),
+                status_code=status_code,
+                duration_ms=duration_ms,
+            )
+            _api_logger.info(
+                "HTTP request handled",
+                extra={
+                    "method": request.method,
+                    "path": str(route_path),
+                    "status_code": status_code,
+                    "duration_ms": round(duration_ms, 3),
+                },
+            )
+            reset_correlation_id(token)
 
     def _authenticate(
         request: Request,
@@ -295,8 +360,55 @@ def create_control_plane_app(
         )
 
     @app.get("/health")
+    @app.get("/healthz")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/readyz", response_model=ReadinessResponse)
+    def readyz() -> ReadinessResponse:
+        try:
+            counts = storage.count_summary()
+            allowed, _ = circuit_breaker.is_entry_allowed("__readyz_probe__")
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Service not ready: {exc}",
+            ) from exc
+        return ReadinessResponse(
+            status="ready",
+            global_entry_allowed=allowed,
+            audit_counts=counts,
+        )
+
+    @app.get("/metrics")
+    def get_metrics(
+        request: Request,
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Security(_bearer_scheme)],
+    ) -> PlainTextResponse:
+        if config.metrics_require_auth:
+            _authenticate(request, credentials)
+        allowed, _ = circuit_breaker.is_entry_allowed("__metrics_probe__")
+        metrics.set_gauge(
+            "dtc_circuit_breaker_global_tripped",
+            0.0 if allowed else 1.0,
+            help_text="1 if global kill-switch/circuit breaker is tripped, 0 otherwise.",
+        )
+        metrics.set_gauge(
+            "dtc_registered_strategies",
+            float(len(strategies)),
+            help_text="Number of validated strategy profiles registered in control plane.",
+        )
+        for kind, count in storage.count_summary().items():
+            metrics.set_gauge(
+                "dtc_audit_records_total",
+                float(count),
+                labels={"kind": kind},
+                help_text="Total immutable audit records stored by category.",
+            )
+        return PlainTextResponse(
+            content=metrics.render_prometheus_text(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/v1/status", response_model=StatusResponse)
     def get_status(
