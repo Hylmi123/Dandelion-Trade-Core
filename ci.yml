@@ -25,21 +25,26 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-          cache: "pip"
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "latest-known"
+          require-checksums: true
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev
 
       - name: Lint (ruff)
-        run: ruff check src tests
+        run: uv run ruff check src tests
 
       - name: Type check (mypy)
-        run: mypy src
+        run: uv run mypy src
 
       - name: Test with coverage (pytest)
-        run: pytest -v --cov=src --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+        run: uv run pytest -v --cov=src --cov-report=term-missing --cov-report=xml --cov-fail-under=80
 
   security-audit:
     runs-on: ubuntu-latest
@@ -52,12 +57,16 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: "pip"
 
-      - name: Install project and pip-audit
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "latest-known"
+          require-checksums: true
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Export locked requirements and run pip-audit
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" pip-audit
-
-      - name: Audit dependencies for known vulnerabilities
-        run: pip-audit
+          uv export --locked --extra dev --no-emit-project --no-hashes -o requirements-audit.txt
+          uvx pip-audit -r requirements-audit.txt
