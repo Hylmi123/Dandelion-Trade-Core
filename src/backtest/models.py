@@ -1,14 +1,13 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.execution.multi_account_allocator import StrategySleeve
 from src.fees.fee_registry import ExecutionRole, VenueFeeProfile
-from src.models.schemas import Candle, OrderSide, OrderbookSnapshot
+from src.models.schemas import Candle, OrderbookSnapshot, OrderSide
 
 
 def _ensure_utc(value: datetime, label: str) -> datetime:
@@ -35,7 +34,7 @@ class FootprintBarStats(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    delta_norm: Decimal = Field(..., ge=Decimal("-1"), le=Decimal(1))
+    delta_norm: Decimal = Field(..., ge=Decimal(-1), le=Decimal(1))
     cvd_divergence: bool = False
     relative_poc: Decimal = Field(..., ge=Decimal(0), le=Decimal(1))
     vah_price: Decimal = Field(..., gt=Decimal(0))
