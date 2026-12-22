@@ -18,6 +18,7 @@ from src.regime import (
 
 from src.models.schemas import Candle
 
+
 def _make_series(
     closes: list[float],
     *,
