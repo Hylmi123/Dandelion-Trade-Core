@@ -92,7 +92,7 @@ class StructuredJsonFormatter(logging.Formatter):
                     else text_val
                 )
 
-        if record.exc_info is not None:
+        if isinstance(record.exc_info, tuple) and record.exc_info[0] is not None:
             exc_text = self.formatException(record.exc_info)
             payload["exception"] = (
                 redact_secrets(exc_text, self._secrets_to_scrub)
