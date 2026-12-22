@@ -1,3 +1,14 @@
+from src.intelligence.ensemble_meta import (
+    BrierCalibrationGuard,
+    BrierGuardState,
+    EnsembleWeightSnapshot,
+    FillCostAwareMetaGate,
+    HedgeConfig,
+    HedgeOnlineEnsemble,
+    MetaGateDecision,
+    RidgeLogitMetaLabeler,
+    RidgeLogitParams,
+)
 from src.intelligence.risk_monitors import (
     BOCPDState,
     DownsideBrakeConfig,
@@ -14,14 +25,23 @@ from src.intelligence.risk_monitors import (
 
 __all__ = [
     "BOCPDState",
+    "BrierCalibrationGuard",
+    "BrierGuardState",
     "DownsideBrakeConfig",
     "DownsideBrakeState",
     "DownsideConformalBrake",
+    "EnsembleWeightSnapshot",
+    "FillCostAwareMetaGate",
+    "HedgeConfig",
+    "HedgeOnlineEnsemble",
+    "MetaGateDecision",
     "ORCAAlertLevel",
     "ORCAConfig",
     "ORCACorrelationMonitor",
     "ORCASnapshot",
     "ResidualizedGarchBOCPD",
     "ResidualizedGarchBOCPDConfig",
+    "RidgeLogitMetaLabeler",
+    "RidgeLogitParams",
     "compute_correlation_spectrum",
 ]
