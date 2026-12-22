@@ -133,6 +133,7 @@ def test_hysteresis_and_immediate_stress_override() -> None:
         trend_enter_ker=0.40,
         trend_exit_ker=0.20,
         min_regime_bars=2,
+        squeeze_vol_percentile=0.0,
         stress_vol_percentile=0.99,
         stress_funding_z=2.5,
     )
