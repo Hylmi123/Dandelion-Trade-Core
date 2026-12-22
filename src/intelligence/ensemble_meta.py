@@ -207,7 +207,7 @@ class RidgeLogitMetaLabeler:
             hess: NDArray[np.float64] = (design.T * hess_w) @ design + reg + (
                 np.eye(p + 1, dtype=np.float64) * 1e-6
             )
-            step: NDArray[np.float64] = np.linalg.solve(hess, grad)
+            step: NDArray[np.float64] = np.asarray(np.linalg.solve(hess, grad), dtype=np.float64)
             beta = beta - step
             if float(np.max(np.abs(step))) < self._tol:
                 break

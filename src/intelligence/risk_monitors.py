@@ -81,11 +81,11 @@ def compute_correlation_spectrum(
         return None
 
     aligned = np.asarray([row[-common_len:] for row in usable_rows], dtype=np.float64)
-    corr: NDArray[np.float64] = np.corrcoef(aligned)
+    corr: NDArray[np.float64] = np.asarray(np.corrcoef(aligned), dtype=np.float64)
     if corr.ndim != 2 or not bool(np.all(np.isfinite(corr))):
         return None
 
-    raw_eigvals: NDArray[np.float64] = np.linalg.eigvalsh(corr)
+    raw_eigvals: NDArray[np.float64] = np.asarray(np.linalg.eigvalsh(corr), dtype=np.float64)
     eigvals = [max(0.0, float(v)) for v in raw_eigvals]
     total = sum(eigvals)
     if total <= 0.0:
