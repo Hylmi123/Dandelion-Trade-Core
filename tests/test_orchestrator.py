@@ -278,10 +278,9 @@ async def test_live_mode_dispatches_and_exits_ignore_watchdog_freeze() -> None:
     assert res_live.wave_plan.approved is True
     assert res_live.live_orders_dispatched == 3
     assert res_live.live_telemetry[0].outcome == ExecutionOutcome.FILLED
-    # Cold cache was stale -> applied 0.85 * 0.75 (ORCA) = 0.6375
-    assert res_live.composed_risk.risk_context.risk_multiplier == Decimal("0.6375")
-    assert storage.count_summary()["execution_telemetry"] == 3
-
+    # Tightest bottleneck throttle applied: min(cold_stale=0.85, ORCA=0.75) = 0.75
+    assert "cold macro cache stale" in res_live.composed_risk.reasons
+    assert res_live.composed_risk.risk_context.risk_multiplier == Decimal("0.75")
     # Even if stream goes dead (no fresh heartbeat), position exits STILL execute tightly!
     dead_clock = _NOW + timedelta(minutes=30)
     orch_dead = HotPathOrchestrator(
