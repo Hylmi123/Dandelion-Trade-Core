@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+
+from src.models.schemas import Candle
 from src.regime import (
     MacroBias,
     MarketRegime,
