@@ -1,22 +1,13 @@
 import math
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
+from enum import Enum
 
-import pytest
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.execution.multi_account_allocator import RiskAdjustmentContext
 from src.models.schemas import Candle
-from src.regime import (
-    MacroBias,
-    MarketRegime,
-    MTFRegimeClassifier,
-    MTFRegimeConfig,
-    SwingStructure,
-    classify_swing_structure,
-    compute_funding_persistence,
-    compute_kaufman_efficiency_ratio,
-    compute_tsmom_return,
-    compute_zscore,
-)
 
 
 class MacroBias(str, Enum):
