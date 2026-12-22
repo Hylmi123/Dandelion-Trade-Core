@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src import DeterministicTradingPipeline, PipelineStepResult
+from src.pipeline import DeterministicTradingPipeline, PipelineStepResult
 from src.engine.scoring_engine import build_default_trend_pullback_profile
 from src.execution.paper_executor import PaperExecutionConfig
 from src.models.schemas import (
