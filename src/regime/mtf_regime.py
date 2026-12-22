@@ -249,10 +249,14 @@ def compute_zscore(values: Sequence[float], min_samples: int) -> float | None:
         return None
     if not all(math.isfinite(v) for v in values):
         return None
+    min_v = min(values)
+    max_v = max(values)
+    if min_v == max_v or math.isclose(min_v, max_v, rel_tol=1e-9, abs_tol=1e-12):
+        return None
     n = float(len(values))
     mean = sum(values) / n
     var = sum((v - mean) ** 2 for v in values) / n
-    if var <= 0.0:
+    if var <= 1e-15:
         return None
     std = math.sqrt(var)
     return (values[-1] - mean) / std
