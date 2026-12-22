@@ -3,18 +3,16 @@ from decimal import Decimal
 
 import pytest
 
-from src.adapters.ccxt_futures import InstrumentMetadata
 from src.backtest import (
     BacktestBar,
     BacktestConfig,
     FootprintBarStats,
-    SimulatedExecutionOutcome,
     SimulatedPosition,
     WFOSlice,
 )
 from src.execution.multi_account_allocator import StrategySleeve
 from src.fees import build_default_fee_registry
-from src.models.schemas import Candle, OrderSide, OrderbookLevel, OrderbookSnapshot
+from src.models.schemas import Candle, OrderbookLevel, OrderbookSnapshot, OrderSide
 
 _TS = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
 
@@ -44,18 +42,18 @@ def test_enriched_backtest_bar_full_initialization() -> None:
         delta_norm=Decimal("0.45"),
         cvd_divergence=True,
         relative_poc=Decimal("0.70"),
-        vah_price=Decimal("50400"),
-        val_price=Decimal("49800"),
+        vah_price=Decimal(50400),
+        val_price=Decimal(49800),
         stacked_imbalance_buy_count=3,
         absorption_detected=False,
     )
     bar = BacktestBar(
         candle=candle,
-        mark_price=Decimal("50202"),
-        index_price=Decimal("50198"),
+        mark_price=Decimal(50202),
+        index_price=Decimal(50198),
         funding_rate=Decimal("0.0001"),
         funding_interval_hours=8,
-        open_interest_usdt=Decimal("500000000"),
+        open_interest_usdt=Decimal(500000000),
         orderbook=ob,
         footprint=fp,
         macro_event_active=True,
@@ -63,7 +61,7 @@ def test_enriched_backtest_bar_full_initialization() -> None:
 
     assert bar.timestamp == _TS
     assert bar.symbol == "BTC/USDT:USDT"
-    assert bar.mark_price == Decimal("50202")
+    assert bar.mark_price == Decimal(50202)
     assert bar.footprint is not None
     assert bar.footprint.stacked_imbalance_buy_count == 3
     assert bar.macro_event_active is True
@@ -78,12 +76,12 @@ def test_backtest_bar_symbol_mismatch_and_interval_validation() -> None:
         asks=(OrderbookLevel(price=3005.0, quantity=10.0),),
     )
     with pytest.raises(ValueError, match="symbol"):
-        BacktestBar(candle=candle, mark_price=Decimal("50000"), orderbook=mismatched_ob)
+        BacktestBar(candle=candle, mark_price=Decimal(50000), orderbook=mismatched_ob)
 
     with pytest.raises(ValueError, match="divide 24"):
         BacktestBar(
             candle=candle,
-            mark_price=Decimal("50000"),
+            mark_price=Decimal(50000),
             funding_interval_hours=7,
         )
 
@@ -108,7 +106,7 @@ def test_wfo_slice_validation_and_purging_gap() -> None:
         WFOSlice(
             slice_index=1,
             train_start=t0,
-            train_end=t2,  # inverted train_end > test_end
+            train_end=t2,
             purge_gap_end=gap,
             test_end=t1,
         )
@@ -119,11 +117,11 @@ def test_backtest_config_and_simulated_position_models() -> None:
     binance = registry.get_profile("binanceusdm")
 
     cfg = BacktestConfig(
-        initial_equity_usdt=Decimal("25000"),
+        initial_equity_usdt=Decimal(25000),
         fee_profile=binance,
         touch_through_ticks=2,
     )
-    assert cfg.initial_equity_usdt == Decimal("25000")
+    assert cfg.initial_equity_usdt == Decimal(25000)
     assert cfg.touch_through_ticks == 2
 
     pos = SimulatedPosition(
@@ -131,14 +129,14 @@ def test_backtest_config_and_simulated_position_models() -> None:
         side=OrderSide.LONG,
         sleeve=StrategySleeve.SWING,
         entry_timestamp=_TS,
-        entry_price=Decimal("50000"),
+        entry_price=Decimal(50000),
         initial_quantity=Decimal("0.5"),
         remaining_quantity=Decimal("0.5"),
-        initial_stop_loss=Decimal("49000"),
-        current_stop_loss=Decimal("49000"),
-        take_profit_price=Decimal("52000"),
-        best_favorable_price=Decimal("50000"),
-        worst_adverse_price=Decimal("50000"),
+        initial_stop_loss=Decimal(49000),
+        current_stop_loss=Decimal(49000),
+        take_profit_price=Decimal(52000),
+        best_favorable_price=Decimal(50000),
+        worst_adverse_price=Decimal(50000),
     )
     assert pos.remaining_quantity == Decimal("0.5")
     assert pos.bars_held == 0
