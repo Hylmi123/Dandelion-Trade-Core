@@ -4,7 +4,6 @@ from decimal import Decimal
 
 import pytest
 
-from src.models.schemas import Candle
 from src.regime import (
     MacroBias,
     MarketRegime,
@@ -17,7 +16,7 @@ from src.regime import (
     compute_tsmom_return,
     compute_zscore,
 )
-
+from src.models.schemas import Candle
 
 def _make_series(
     closes: list[float],
