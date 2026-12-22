@@ -39,6 +39,13 @@ secrets/
 vault/
 api_keys.json
 credentials.json
+*.egg-info/
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
 
 # Local Databases, Market Data Caches & Backtest Artifacts
 *.db
@@ -57,3 +64,4 @@ logs/
 node_modules/
 .next/
 out/
+coverage.xml

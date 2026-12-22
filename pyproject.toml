@@ -77,3 +77,18 @@ target-version = "py311"
 "src/adapters/ccxt_futures.py" = ["BLE001"]
 "src/execution/live_executor.py" = ["BLE001"]
 "src/security/vault.py" = ["BLE001"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+omit = ["src/**/__init__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "\\.\\.\\.",
+]
