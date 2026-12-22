@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from src.adapters.ccxt_futures import InstrumentMetadata, ValidatedOrderbook
-from src.execution.allocation_models import AccountAllocationProfile, StrategySleeve
+from src.execution.allocation_models import AccountAllocationProfile
 from src.execution.exit_manager import (
     AdaptiveExitManager,
     ExitAction,
@@ -237,7 +237,9 @@ async def test_shadow_dry_run_and_watchdog_and_vpin_blocks() -> None:
 async def test_live_mode_dispatches_and_exits_ignore_watchdog_freeze() -> None:
     binance = build_default_fee_registry().get_profile("binanceusdm")
     cold_cache = ColdContextCache(ttl_seconds=60)
-    cold_cache.update(ColdContextSnapshot(updated_at_utc=_NOW - timedelta(minutes=5), fee_profile=binance))
+    cold_cache.update(
+        ColdContextSnapshot(updated_at_utc=_NOW - timedelta(minutes=5), fee_profile=binance)
+    )
 
     warm_cache = WarmContextCache(ttl_seconds=600)
     warm_cache.update(_warm(tighter_exits=True))
@@ -274,13 +276,13 @@ async def test_live_mode_dispatches_and_exits_ignore_watchdog_freeze() -> None:
         requote_fn=requote,
     )
     assert res_live.wave_plan.approved is True
-    assert res_live.live_orders_dispatched == 1
+    assert res_live.live_orders_dispatched == 3
     assert res_live.live_telemetry[0].outcome == ExecutionOutcome.FILLED
     # Cold cache was stale -> applied 0.85 * 0.75 (ORCA) = 0.6375
     assert res_live.composed_risk.risk_context.risk_multiplier == Decimal("0.6375")
-    assert storage.count_summary()["execution_telemetry"] == 1
+    assert storage.count_summary()["execution_telemetry"] == 3
 
-    # Even if stream goes dead (no fresh heartbeat), position exits STILL execute with tight trail!
+    # Even if stream goes dead (no fresh heartbeat), position exits STILL execute tightly!
     dead_clock = _NOW + timedelta(minutes=30)
     orch_dead = HotPathOrchestrator(
         config=OrchestrationConfig(mode=RuntimeMode.LIVE),
