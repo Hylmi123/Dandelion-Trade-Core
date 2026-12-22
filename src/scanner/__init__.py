@@ -11,7 +11,7 @@ __all__ = [
     "CandidateMarketInput",
     "MultiCoinUniverseScanner",
     "UniverseCandidateDecision",
-    "UniverseScannerConfig",
     "UniverseScanResult",
+    "UniverseScannerConfig",
     "compute_pairwise_correlation",
 ]
