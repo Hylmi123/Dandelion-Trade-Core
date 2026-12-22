@@ -102,7 +102,6 @@ def test_aligned_trend_up_counter_trend_and_persistent_funding_throttle() -> Non
     assert aligned.roc_return is not None and aligned.roc_return > 0.0
     assert aligned.risk_multiplier == Decimal(1)
 
-    # Persistent funding streak triggers exit tightening + 0.75 cap & external dial composes cleanly
     persistent_funding = [0.0001] * 8 + [0.0004, 0.00045, 0.0005, 0.00055]
     crowded = MTFRegimeClassifier(cfg).evaluate(
         primary,
@@ -139,14 +138,25 @@ def test_hysteresis_and_immediate_stress_override() -> None:
     )
     classifier = MTFRegimeClassifier(cfg)
 
+    # 1. Strong uptrend establishes TREND_UP
     closes = [10000.0 + i * 200.0 for i in range(30)]
     snap_trend = classifier.evaluate(_make_series(closes, spread=50.0))
     assert snap_trend.regime == MarketRegime.TREND_UP
 
-    choppy_1 = closes + [closes[-1] - 450.0, closes[-1] + 400.0, closes[-1] - 450.0]
-    snap_hold = classifier.evaluate(_make_series(choppy_1, spread=50.0))
+    # 2. Six flat/choppy bars drop KER < 0.20 without spiking ATR.
+    # Because min_regime_bars=2, the first evaluation still holds active TREND_UP.
+    p = closes[-1]
+    choppy_bars = [p - 10.0, p + 10.0, p - 10.0, p + 10.0, p - 10.0, p + 10.0]
+    snap_hold = classifier.evaluate(_make_series(closes + choppy_bars, spread=50.0))
     assert snap_hold.regime == MarketRegime.TREND_UP
 
+    # 3. Next choppy bar satisfies min_regime_bars=2, transitioning to RANGE_SIDEWAYS
+    snap_transition = classifier.evaluate(
+        _make_series(closes + choppy_bars + [p - 10.0], spread=50.0)
+    )
+    assert snap_transition.regime == MarketRegime.RANGE_SIDEWAYS
+
+    # 4. Extreme funding spike immediately overrides hysteresis into STRESS_CROWDED
     extreme_funding = [0.0001, 0.00012, 0.00009, 0.00011] * 4 + [0.0050]
     snap_stress = classifier.evaluate(
         _make_series(closes, spread=50.0),
