@@ -242,7 +242,7 @@ def create_control_plane_app(
 
     app = FastAPI(
         title="dandelion-trade-core Control Plane",
-        version="0.3.1",
+        version="1.0.0",
         docs_url=None,
         redoc_url=None,
     )
