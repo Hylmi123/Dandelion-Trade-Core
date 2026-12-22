@@ -11,7 +11,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install locked dependencies first for optimal Docker layer caching
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-install-project --extra dev
 
