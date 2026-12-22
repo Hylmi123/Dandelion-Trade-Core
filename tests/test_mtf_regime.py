@@ -3,7 +3,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-
 from src.regime import (
     MacroBias,
     MarketRegime,
@@ -16,6 +15,7 @@ from src.regime import (
     compute_tsmom_return,
     compute_zscore,
 )
+
 from src.models.schemas import Candle
 
 def _make_series(
