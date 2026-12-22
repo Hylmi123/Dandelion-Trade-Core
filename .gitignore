@@ -65,3 +65,4 @@ node_modules/
 .next/
 out/
 coverage.xml
+!uv.lock
