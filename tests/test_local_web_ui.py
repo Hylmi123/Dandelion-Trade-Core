@@ -37,6 +37,7 @@ def _build_client(
         config=LocalWebConfig(require_session_auth=True),
         dashboard_state=state,
         public_ip_provider=lambda: "203.0.113.10",
+        clock=lambda: _NOW,
     )
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     return client, guard, breaker, state, store
@@ -45,15 +46,12 @@ def _build_client(
 def test_localhost_host_guard_auth_and_safe_close_dashboard(tmp_path: Path) -> None:
     client, guard, breaker, state, store = _build_client(tmp_path)
     try:
-        # DNS rebinding attempt rejected with 403
         evil = client.get("/", headers={"Host": "evil.attacker.example"})
         assert evil.status_code == 403
 
-        # Unauthenticated request returns 401 unlock page
         unauth = client.get("/")
         assert unauth.status_code == 401
 
-        # Unlock via valid session token sets HttpOnly cookie
         bad_unlock = client.post("/session/unlock", data={"session_token": "wrong"})
         assert bad_unlock.status_code == 401
 
@@ -65,12 +63,10 @@ def test_localhost_host_guard_auth_and_safe_close_dashboard(tmp_path: Path) -> N
         assert good_unlock.status_code == 200
         assert "AMAN UNTUK TUTUP LAPTOP" in good_unlock.text
 
-        # Active entry orders flip banner to unsafe-to-close warning
         state.active_entry_orders = 2
         dash_unsafe = client.get("/?lang=en")
         assert "DO NOT CLOSE" in dash_unsafe.text
 
-        # Pause & Kill-Switch require valid CSRF token
         bad_csrf = client.post("/actions/pause", data={"csrf_token": "bad"})
         assert bad_csrf.status_code == 403
 
@@ -95,7 +91,6 @@ def test_onboarding_wizard_zero_secret_leak_risk_and_explore(tmp_path: Path) -> 
         assert client.get("/fees").status_code == 200
         assert client.get("/explore").status_code == 200
 
-        # Reject withdraw-enabled key cleanly without storing it
         secret_val = "REAL_BINANCE_SECRET_ABC123456"
         key_val = "REAL_BINANCE_KEY_XYZ987654"
         rejected = client.post(
@@ -116,7 +111,6 @@ def test_onboarding_wizard_zero_secret_leak_risk_and_explore(tmp_path: Path) -> 
         assert rejected.status_code == 403
         assert secret_val not in rejected.text
 
-        # Valid key stores encrypted in SQLite, shows only fingerprint, switches to SHADOW
         ok_res = client.post(
             "/onboarding/validate",
             data={
@@ -137,7 +131,6 @@ def test_onboarding_wizard_zero_secret_leak_risk_and_explore(tmp_path: Path) -> 
         assert secret_val not in ok_res.text
         assert len(store.load_encrypted_credentials()) == 1
 
-        # High leverage > 5x requires confirmation checkbox
         risk_no_confirm = client.post(
             "/risk/preview",
             data={
