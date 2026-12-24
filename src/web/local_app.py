@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from urllib.parse import parse_qs
@@ -43,8 +44,13 @@ from src.web.templates import (
     render_risk_page,
 )
 
+ClockFn = Callable[[], datetime]
 PublicIpProviderFn = Callable[[], str]
 _SESSION_COOKIE_NAME = "dtc_local_session"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(tz=UTC)
 
 
 class WebMode(str, Enum):
@@ -97,6 +103,7 @@ def create_local_web_app(
     fee_registry: VenueFeeRegistry | None = None,
     dashboard_state: LocalDashboardState | None = None,
     public_ip_provider: PublicIpProviderFn | None = None,
+    clock: ClockFn | None = None,
 ) -> FastAPI:
     """Create a lightweight, zero-Node.js Local Web UI strictly locked to loopback hosts."""
     cfg = config or LocalWebConfig()
@@ -104,6 +111,7 @@ def create_local_web_app(
     fees = fee_registry or build_default_fee_registry()
     state = dashboard_state or LocalDashboardState()
     ip_provider = public_ip_provider or _default_public_ip
+    time_source: ClockFn = clock or _utc_now
 
     app = FastAPI(
         title="dandelion-trade-core Local Web UI",
@@ -366,8 +374,6 @@ def create_local_web_app(
                 status_code=400,
             )
 
-        from datetime import UTC, datetime
-
         ip_ok = form.get("ip_restricted") == "1"
         perms = ExchangeApiPermissionSnapshot(
             exchange_id=exch,
@@ -377,7 +383,7 @@ def create_local_web_app(
             can_internal_transfer=False,
             ip_restricted=ip_ok,
             whitelisted_ips=(f"{pub_ip.split(' ', maxsplit=1)[0]}/32",) if ip_ok else (),
-            verified_at=datetime.now(tz=UTC),
+            verified_at=time_source(),
         )
         try:
             rec = vault.store_credential(
