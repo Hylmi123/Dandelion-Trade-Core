@@ -1,0 +1,5 @@
+dandelion-trade-core
+Copyright 2026 Hylmi123 (dandelion-trade-core maintainers)
+
+This product includes software developed for deterministic, non-discretionary
+algorithmic trading research and execution on CEX Perpetual Futures.
