@@ -62,9 +62,11 @@ def test_passphrase_derived_provider_integrates_with_vault_and_rejects_wrong_pas
     )
     vault_wrong = CredentialVault(wrong, clock=lambda: _NOW)
     vault_wrong.load_external_record(record)
-    with pytest.raises(DecryptionError):
-        with vault_wrong.scoped_decrypt("laptop_acc", "binanceusdm"):
-            pass
+    with (
+        pytest.raises(DecryptionError),
+        vault_wrong.scoped_decrypt("laptop_acc", "binanceusdm"),
+    ):
+        pass
 
     with pytest.raises(KeyProviderError, match="8 characters"):
         PassphraseDerivedKeyProvider.create_new("short")
