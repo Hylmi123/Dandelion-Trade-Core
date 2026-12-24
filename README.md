@@ -1,136 +1,136 @@
 # dandelion-trade-core
 
-`dandelion-trade-core` is a deterministic, rule-based, non-discretionary multi-account algorithmic trading engine built for **CEX Perpetual Futures**. Market scanning, technical indicators, weighted confluence scoring, regime classification, fee cost gating, ATR-based position sizing, and execution run purely on explicit math and rules—no LLMs or generative AI anywhere in the execution path.
+[![CI](https://github.com/Hylmi123/Dandelion-Trade-Core/actions/workflows/ci.yml/badge.svg)](https://github.com/Hylmi123/Dandelion-Trade-Core/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 
-> **New here?** Start with the user wiki at [`wiki/Home.md`](wiki/Home.md) for plain-English guides, architecture diagrams, API references, and troubleshooting.
-
----
-
-## Documentation Wiki
-
-| Guide | What you will learn |
-| :--- | :--- |
-| [Home](wiki/Home.md) | Big-picture overview, safety rules, and `v0.3.0` status |
-| [Getting Started](wiki/Getting-Started.md) | Install (`uv` / `pip` / Docker), verify tests, and run your first paper trade |
-| [Core Architecture](wiki/Core-Architecture.md) | V2 design principles, module map, and precision/UTC conventions |
-| [Strategy and Scoring](wiki/Strategy-and-Scoring.md) | TA-Lib warm-up guards, scoring engine, default profile, and MTF regime classifier |
-| [Risk, Fees, and Exits](wiki/Risk-Fees-and-Exits.md) | ATR sizing, 5% liquidity cap, venue fee registry, cost gate, and adaptive exits |
-| [Paper and Live Execution](wiki/Paper-and-Live-Execution.md) | Paper simulator, CCXT adapter, multi-account wave jitter, live executor, circuit breaker |
-| [Security and Vault](wiki/Security-and-Vault.md) | Exchange API key rules, Envelope Encryption, scoped decrypt, secret scrubbing |
-| [Control Plane API & Observability](wiki/Control-Plane-API-and-Observability.md) | FastAPI endpoints, RBAC, kill switches, JSON logs, Prometheus metrics, TimescaleDB schema |
-| [Backtesting Models & Roadmap](wiki/Backtesting-Models-and-Roadmap.md) | WFO/backtest schemas and implemented vs planned modules |
-| [FAQ and Troubleshooting](wiki/FAQ-and-Troubleshooting.md) | Common errors, glossary, and how to publish `wiki/` to the GitHub Wiki tab |
+`dandelion-trade-core` is a deterministic, rule-based, non-discretionary multi-account algorithmic trading engine built for **CEX Linear Perpetual Futures**. Market scanning, multi-timeframe regime detection, order-flow microstructure, capital-flow filtering, risk allocation, adaptive exits, and walk-forward validation run purely on explicit math and causal rules—**no LLMs or generative AI anywhere in the execution path**.
 
 ---
 
-## Core Architecture V2 Rules
+## Core Architecture Rules
 
-* **Zero Generative AI in Execution:** No LLM or generative AI in market scanning, signal scoring, or order execution.
-* **Non-Discretionary Tooling:** Acts as a deterministic execution and rule-evaluation engine configured by the user—not an investment advisor.
-* **Strict Market Isolation:** Focused strictly on **CEX linear Perpetual Futures** (via `ccxt`), including hard guards like returning `None` for EMA 200 when candle history has fewer than `200` bars and blocking non-CEX venues (e.g., `hyperliquid`) from execution.
-* **Multi-Account Liquidity Guardrails:** Aggregate order volume across accounts in a signal wave is capped at **5%** of available orderbook liquidity within a **0.5%** spread band, using batch splitting with **50–300 ms** random jitter, pre-batch requoting, and timeout limit orders to avoid self-front-running.
-* **Zero-Trust Credential Security:** Exchange credentials use **Envelope Encryption** (AES-256-GCM + AAD), disallow withdrawal/internal-transfer permissions, and require **IP Whitelisting** on the exchange.
+* **Zero Generative AI in Execution:** Pure explicit math, causal statistics, and rule evaluation—reproducible and auditable.
+* **Strict Market Isolation:** Restricted to **CEX Linear Perpetual Futures** (`USDT`-margined swaps via `ccxt`). Spot, options, inverse swaps, and DEX venues (e.g., Hyperliquid benchmark-only) are isolated from live execution.
+* **Exact `Decimal` Boundaries:** Prices, quantities, tick/step rounding, fees, funding cashflows, slippage, and audit ledgers use exact `Decimal` precision (stored losslessly as `TEXT` in SQLite and `NUMERIC` in PostgreSQL/TimescaleDB).
+* **Multi-Account Liquidity Guardrails:** Aggregate order volume across accounts in a signal wave is hard-capped at **5%** of in-band (`0.5%` spread) orderbook liquidity, with conservative exit-side depth checks, batch splitting, **50–300 ms** seeded jitter, and mid-wave orderbook re-quoting.
+* **Zero-Trust Credential Security:** Exchange credentials use **AES-256-GCM Envelope Encryption** with AAD binding (`account_id`/`exchange_id`/`key_version`), Scrypt passphrase-derived local KEK support, zero-withdraw/no-transfer enforcement, and mandatory IP whitelisting.
+* **Local-First (Model A):** Designed to run lightly on an ordinary laptop without Docker or external databases using **SQLite (`WAL`)** + cross-platform single-instance locking, while preserving full PostgreSQL/TimescaleDB compatibility for future 24/7 server deployments.
 
 ---
 
-## Repository Structure (`v0.3.0`)
+## Supported Perpetual Venues (2026 Capability Matrix)
+
+| Venue (`ccxt` ID) | Auth Support | Key 2026 Operational Rules Handled |
+|---|---|---|
+| **Binance USDS-M** (`binanceusdm`) | Ed25519 / RSA / HMAC | Algo Order API (`trigger=True`), WS URL split (`/public`, `/market`, `/private`), `One-Way Mode`, `enable_demo_trading(True)`. |
+| **Bybit** (`bybit`) | HMAC / RSA | Tokyo matching engine, duplicate WS `Filled` event guard, 90-day expiry warning without IP whitelist, MNT discount ineligible for API. |
+| **OKX** (`okx`) | HMAC + `passphrase` | Port `:443` WS (port `:8443` retired), contract-size (`ctVal`) scaling, 14-day inactivity deletion warning without IP whitelist. |
+| **Coinbase INTX** (`coinbaseinternational`) | CDP JWT / Ed25519 | Deribit-powered gateway routing (`params.route`), strict rate-limit awareness, cost-gate protection against retail fee tiers. |
+| **Kraken Futures** (`krakenfutures`) | HMAC | Unified Futures WS endpoint, separate Futures key scope, native `cancelAllOrdersAfter` dead-man's switch support. |
+
+---
+
+## Repository Structure
 
 ```text
-Dandelion-Trade-Core/
+dandelion-trade-core/
 ├── .github/
-│   ├── agents/
-│   │   └── my-agent.agent.md
 │   ├── dependabot.yml
-│   └── workflows/
-│       └── ci.yml
+│   ├── agents/quant-architect.agent.md
+│   └── workflows/ci.yml
 ├── src/
-│   ├── pipeline.py              # Single-account paper-trading orchestrator
-│   ├── models/                  # Core Pydantic v2 schemas
-│   ├── indicators/              # TA-Lib indicators & L2 orderbook imbalance (±0.5% band)
-│   ├── engine/                  # StrategyProfile & WeightedScoringEngine (0–100)
-│   ├── regime/                  # Causal MTFRegimeClassifier with hysteresis & funding crowding
-│   ├── risk/                    # Liquidity-aware ATR position sizer
-│   ├── fees/                    # VenueFeeRegistry & cost gate
-│   ├── backtest/                # Backtest & Walk-Forward Optimization schemas (runner pending)
-│   ├── adapters/                # Async CCXT REST perpetual-futures adapter
-│   ├── execution/               # Paper executor, multi-account allocator, wave scheduler,
-│   │                            # live executor, circuit breaker, reconciliation, exit manager
-│   ├── security/                # API policy validation, Envelope Encryption vault, log scrubber
-│   ├── storage/                 # TimescaleDB schema.sql & InMemoryAuditStorage repository
-│   ├── api/                     # FastAPI control plane (RBAC, rate limit, kill switches)
-│   └── observability/           # Structured JSON logging & Prometheus MetricsRegistry
-├── tests/                       # 18 pytest unit & integration test modules
-├── wiki/                        # User-friendly wiki documentation (Home.md, _Sidebar.md, guides)
-├── .dockerignore
-├── .env.example
-├── .gitignore
+│   ├── pipeline.py               # End-to-end deterministic paper pipeline
+│   ├── models/schemas.py         # Strict UTC-aware Pydantic v2 contracts
+│   ├── indicators/talib_wrapper.py
+│   ├── engine/scoring_engine.py
+│   ├── risk/position_sizer.py
+│   ├── fees/fee_registry.py      # Multi-venue fee, discount & funding schedules
+│   ├── adapters/
+│   │   ├── ccxt_futures.py       # Async linear perpetual futures adapter
+│   │   └── venue_drivers.py      # 5-exchange 2026 capability matrix & clock sync
+│   ├── execution/
+│   │   ├── paper_executor.py
+│   │   ├── allocation_models.py
+│   │   ├── wave_scheduler.py
+│   │   ├── multi_account_allocator.py
+│   │   ├── live_models.py
+│   │   ├── circuit_breaker.py
+│   │   ├── reconciliation.py
+│   │   ├── live_executor.py
+│   │   └── exit_manager.py       # Adaptive momentum, chandelier/climax & funding-bleed exits
+│   ├── security/
+│   │   ├── vault.py              # AES-256-GCM envelope encryption & audit trail
+│   │   └── key_formats.py        # Scrypt passphrase KEK, Ed25519/RSA/CDP JWT & expiry alerts
+│   ├── storage/
+│   │   ├── schema.sql            # Append-only TimescaleDB/PostgreSQL DDL
+│   │   ├── repositories.py       # AuditStorageProtocol & InMemoryAuditStorage
+│   │   └── sqlite_store.py       # Zero-Docker WAL SQLite store & crash-restart recovery
+│   ├── api/control_plane.py      # RBAC FastAPI control plane (/healthz, /readyz, /metrics)
+│   ├── observability/            # Structured JSON logging & Prometheus metrics
+│   ├── regime/mtf_regime.py      # Causal MTF regime classifier (KER/TSMOM/hysteresis)
+│   ├── microstructure/footprint.py # O(1) incremental footprint, VPIN & dollar bars
+│   ├── fundamentals/             # Point-in-time crypto flows, macro calendar & FGI matrix
+│   ├── intelligence/             # ORCA correlation, GARCH-t BOCPD, Hedge & Ridge meta-labeler
+│   ├── scanner/universe_scanner.py
+│   ├── runtime/
+│   │   ├── orchestrator.py       # 3-speed Hot/Warm/Cold orchestrator & WS watchdog
+│   │   └── single_instance.py    # Cross-platform OS file lock & port check
+│   └── backtest/                 # SimulatedPerpExchange, DSR/Cost-Stress/Placebo & WFO
+├── tests/                        # Deterministic offline pytest suite (>=80% branch coverage)
 ├── Dockerfile
-├── pyproject.toml
-├── uv.lock
+├── MANUAL.md
+├── SECURITY.md
 ├── DISCLAIMER.md
 ├── LICENSE
-├── README.md
-└── SECURITY.md
+├── pyproject.toml
+└── uv.lock
 ```
 
 ---
 
-## Roadmap Status
+## Roadmap to `v2.0.0` (Model A — Laptop-First)
 
-* **Phase 1 — Core Engine & Paper Trading (Completed):** Pydantic v2 schemas, TA-Lib & orderbook imbalance pipeline, weighted confluence scoring engine, liquidity-aware ATR position sizer, deterministic paper trading simulator, end-to-end pipeline orchestrator, MTF regime classifier, venue fee registry & cost gate, and `pytest` suite.
-* **Phase 2 — Live CEX Connectivity & Execution (Partially Completed):** REST `CCXTFuturesAdapter`, multi-account allocator, `50–300 ms` batch jitter scheduler with requoting, live executor, circuit breaker, reconciliation, and adaptive exit manager are implemented. **Pending:** Live WebSocket streamer.
-* **Phase 3 — Multi-Account Vault, Control Plane & Observability (Partially Completed):** `CredentialVault` (Envelope Encryption), FastAPI control plane (RBAC, rate limiting, kill switches), structured JSON logs, Prometheus `/metrics`, and TimescaleDB `schema.sql` are implemented. **Pending:** External KMS/HashiCorp Vault provider, PostgreSQL/TimescaleDB repository driver, and UI dashboard.
-* **Phase 4 — Walk-Forward Evaluator (Models Only):** Pydantic schemas exist in `src/backtest/models.py`. **Pending:** Replay execution engine, Walk-Forward optimizer runner, Deflated Sharpe Ratio, and cost-stress runner.
+* **`v1.0.0` (Released):** Core engine, live execution stack, zero-trust vault, control plane API, observability, MTF regime, footprint/VPIN, crypto flows/macro sentiment, ORCA/BOCPD/meta-labeler, scanner, Hot/Warm/Cold orchestrator, and scientific walk-forward lab.
+* **`v1.1.0` — Period 1 (Completed):** Zero-Docker WAL SQLite audit & crash-recovery store, cross-platform single-instance OS lock, 5-exchange 2026 capability matrix, RTT clock-offset sync, human-friendly error translator, Scrypt passphrase-derived KEK provider, Ed25519/RSA/CDP JWT key validators, and OKX/Bybit expiry alerts.
+* **`v1.3.0` — Period 2 (Next):** Lightweight Local Web UI (`127.0.0.1`, HTMX, zero Node.js), no-API-key explore mode, 3-step exchange onboarding wizard, Auto-IP detector, real-value risk slider, and 2-step kill-switch.
+* **`v1.6.0` — Period 3:** Laptop Safety Shield (`Keep-Awake`, battery `<15%` guard, *Safe-to-Close-Laptop* banner), `ccxt.pro` WebSocket fabric, cross-venue order-flow & Quarter-Hour imbalance collector, and optional Telegram mobile alerts/kill-switch.
+* **`v2.0.0` — Period 4:** Visual Backtest & Ablation UI, Smart Venue Hint, 14-day `SHADOW_DRY_RUN` validation, and one-click Windows/macOS launchers. *(Model B cloud micro-worker planned post-`v2.0`.)*
 
 ---
 
-## Setup & Running
+## Setup & Verification
 
-### 1. Clone the Repo
-
+### Recommended (Reproducible via `uv.lock`)
 ```bash
 git clone https://github.com/Hylmi123/Dandelion-Trade-Core.git
 cd Dandelion-Trade-Core
-```
 
-### 2. Local Setup (Python 3.11+)
-
-#### Recommended (Reproducible via `uv.lock`)
-
-```bash
 uv sync --locked --extra dev
 uv run ruff check src tests
 uv run mypy src
-uv run pytest -v --cov=src --cov-fail-under=80
+uv run pytest -v --cov=src --cov-report=term-missing --cov-fail-under=80
 ```
 
-#### Alternative (`pip`)
-
+### Alternative (`pip`)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
-ruff check src tests
-mypy src
-pytest -v
 ```
 
-### 3. Run with Docker
-
-Build the image and run the test suite using the root `Dockerfile`:
-
+### Docker
 ```bash
 docker build -t dandelion-trade-core:latest .
-docker run --rm --env-file .env.example dandelion-trade-core:latest
+docker run --rm dandelion-trade-core:latest
 ```
-
-For full setup notes and a runnable paper-trading walkthrough, see [Getting Started](wiki/Getting-Started.md).
 
 ---
 
-## License & Disclaimers
+## Documentation, Security & License
 
-* **License:** Released under the **Apache License 2.0** ([`LICENSE`](LICENSE)).
-* **Risk Disclaimer:** Built for education, quantitative research, and deterministic simulation/execution under user configuration; see [`DISCLAIMER.md`](DISCLAIMER.md) for full terms.
-* **Security Policy:** Vulnerability reporting and credential security guidelines are documented in [`SECURITY.md`](SECURITY.md).
+* **Operational Manual:** See [`MANUAL.md`](MANUAL.md) for deployment, API key setup, and emergency runbooks.
+* **Security Policy:** See [`SECURITY.md`](SECURITY.md) for credential rules and vulnerability reporting.
+* **Risk Disclaimer:** See [`DISCLAIMER.md`](DISCLAIMER.md) — non-discretionary software tool; not investment advice.
+* **License:** Apache License 2.0 ([`LICENSE`](LICENSE)).
