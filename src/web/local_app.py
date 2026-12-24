@@ -1,0 +1,519 @@
+from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.adapters.venue_drivers import (
+    AuthScheme,
+    UnknownVenueDriverError,
+    get_venue_capability,
+    list_supported_venues,
+)
+from src.execution.circuit_breaker import CircuitBreaker
+from src.fees.fee_registry import ExecutionRole, VenueFeeRegistry, build_default_fee_registry
+from src.security.key_formats import validate_exchange_api_secret_format
+from src.security.vault import (
+    CredentialVault,
+    ExchangeApiPermissionSnapshot,
+    VaultError,
+)
+from src.storage.repositories import AuditStorageProtocol
+from src.storage.sqlite_store import SQLiteAuditStorage
+from src.web.risk_presets import (
+    RiskPreviewResult,
+    compute_human_risk_preview,
+    get_ui_strings,
+    list_risk_presets,
+)
+from src.web.session_security import (
+    LocalSessionGuard,
+    build_security_headers,
+    is_allowed_local_host,
+)
+from src.web.templates import (
+    render_dashboard_page,
+    render_explore_page,
+    render_fees_page,
+    render_login_page,
+    render_onboarding_page,
+    render_risk_page,
+)
+
+PublicIpProviderFn = Callable[[], str]
+_SESSION_COOKIE_NAME = "dtc_local_session"
+
+
+class WebMode(str, Enum):
+    """High-level user mode displayed in the Local Web UI."""
+
+    EXPLORE = "EXPLORE"
+    SHADOW = "SHADOW"
+    LIVE = "LIVE"
+
+
+class LocalWebConfig(BaseModel):
+    """Configuration for the lightweight localhost-only Web UI."""
+
+    model_config = ConfigDict(frozen=True)
+
+    require_session_auth: bool = True
+    default_lang: str = "id"
+    usd_to_idr_rate: Decimal = Field(default=Decimal(16_000), gt=Decimal(0))
+
+
+class LocalDashboardState(BaseModel):
+    """Mutable runtime status container read by the Local Web UI."""
+
+    mode: WebMode = WebMode.EXPLORE
+    active_entry_orders: int = 0
+    open_positions_count: int = 0
+    entries_paused: bool = False
+    equity_usdt: Decimal = Decimal(100)
+    risk_per_trade_pct: Decimal = Decimal("0.005")
+    max_leverage: Decimal = Decimal(3)
+
+
+def _default_public_ip() -> str:
+    return "127.0.0.1 (cek manual bila di balik NAT)"
+
+
+async def _parse_urlencoded_body(request: Request) -> dict[str, str]:
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    parsed = parse_qs(raw, keep_blank_values=True)
+    return {key: vals[0] for key, vals in parsed.items() if vals}
+
+
+def create_local_web_app(
+    *,
+    vault: CredentialVault,
+    circuit_breaker: CircuitBreaker,
+    storage: AuditStorageProtocol,
+    session_guard: LocalSessionGuard | None = None,
+    config: LocalWebConfig | None = None,
+    fee_registry: VenueFeeRegistry | None = None,
+    dashboard_state: LocalDashboardState | None = None,
+    public_ip_provider: PublicIpProviderFn | None = None,
+) -> FastAPI:
+    """Create a lightweight, zero-Node.js Local Web UI strictly locked to loopback hosts."""
+    cfg = config or LocalWebConfig()
+    guard = session_guard or LocalSessionGuard()
+    fees = fee_registry or build_default_fee_registry()
+    state = dashboard_state or LocalDashboardState()
+    ip_provider = public_ip_provider or _default_public_ip
+
+    app = FastAPI(
+        title="dandelion-trade-core Local Web UI",
+        version="1.3.0",
+        docs_url=None,
+        redoc_url=None,
+    )
+
+    @app.middleware("http")
+    async def localhost_security_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not is_allowed_local_host(request.headers.get("host")):
+            return HTMLResponse(
+                content="<h1>403 Forbidden: Localhost access only.</h1>",
+                status_code=403,
+            )
+        if request.method in ("POST", "PUT", "DELETE") and not guard.is_same_origin(
+            request.headers.get("origin")
+        ):
+            return HTMLResponse(
+                content="<h1>403 Forbidden: Invalid Origin.</h1>",
+                status_code=403,
+            )
+
+        response = await call_next(request)
+        for header_name, header_val in build_security_headers().items():
+            response.headers[header_name] = header_val
+        return response
+
+    def _is_authenticated(request: Request) -> bool:
+        if not cfg.require_session_auth:
+            return True
+        cookie_tok = request.cookies.get(_SESSION_COOKIE_NAME)
+        query_tok = request.query_params.get("token")
+        header_tok = request.headers.get("X-Session-Token")
+        return (
+            guard.verify_session_token(cookie_tok)
+            or guard.verify_session_token(query_tok)
+            or guard.verify_session_token(header_tok)
+        )
+
+    def _check_csrf(form: dict[str, str]) -> bool:
+        return guard.verify_csrf_token(form.get("csrf_token"))
+
+    def _current_risk_preview() -> RiskPreviewResult:
+        return compute_human_risk_preview(
+            equity_usdt=state.equity_usdt,
+            risk_per_trade_pct=state.risk_per_trade_pct,
+            max_leverage=state.max_leverage,
+            usd_to_idr_rate=cfg.usd_to_idr_rate,
+        )
+
+    def _connected_accounts() -> tuple[tuple[str, str, str], ...]:
+        if isinstance(storage, SQLiteAuditStorage):
+            return tuple(
+                (r.account_id, r.exchange_id, r.api_key_fingerprint)
+                for r in storage.load_encrypted_credentials()
+                if not r.revoked
+            )
+        return ()
+
+    def _mode_label(strings_lang: str) -> str:
+        s = get_ui_strings(strings_lang)
+        if state.mode == WebMode.LIVE:
+            return s.mode_live_label
+        if state.mode == WebMode.SHADOW:
+            return s.mode_shadow_label
+        return s.mode_explore_label
+
+    @app.post("/session/unlock", response_class=HTMLResponse)
+    async def unlock_session(request: Request) -> Response:
+        form = await _parse_urlencoded_body(request)
+        if not guard.verify_session_token(form.get("session_token")):
+            strings = get_ui_strings(cfg.default_lang)
+            return HTMLResponse(
+                render_login_page(strings=strings, error_msg="Token sesi tidak cocok."),
+                status_code=401,
+            )
+        redirect = RedirectResponse(url="/", status_code=303)
+        redirect.set_cookie(
+            key=_SESSION_COOKIE_NAME,
+            value=guard.session_token,
+            httponly=True,
+            samesite="strict",
+        )
+        return redirect
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(
+        request: Request,
+        lang: str = Query(default="id"),
+    ) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+
+        allowed, _ = circuit_breaker.is_entry_allowed("__web_probe__")
+        preview = _current_risk_preview()
+        summary = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
+        html = render_dashboard_page(
+            strings=strings,
+            csrf_token=guard.csrf_token,
+            mode_label=_mode_label(strings.lang),
+            safe_to_close=state.active_entry_orders == 0,
+            active_entry_orders=state.active_entry_orders,
+            open_positions_count=state.open_positions_count,
+            entries_paused=state.entries_paused,
+            global_tripped=not allowed,
+            connected_accounts=_connected_accounts(),
+            audit_counts=storage.count_summary(),
+            selected_risk_summary=summary,
+        )
+        resp = HTMLResponse(html)
+        if guard.verify_session_token(request.query_params.get("token")):
+            resp.set_cookie(
+                key=_SESSION_COOKIE_NAME,
+                value=guard.session_token,
+                httponly=True,
+                samesite="strict",
+            )
+        return resp
+
+    @app.post("/actions/pause", response_class=HTMLResponse)
+    async def pause_entries(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+        state.entries_paused = True
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/resume", response_class=HTMLResponse)
+    async def resume_entries(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+        state.entries_paused = False
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/kill-switch", response_class=HTMLResponse)
+    async def trigger_kill_switch(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+        if form.get("confirmation") != "CONFIRM_KILL":
+            return HTMLResponse("Missing explicit CONFIRM_KILL confirmation.", status_code=400)
+        circuit_breaker.trip_global("Triggered manually via Local Web UI")
+        state.entries_paused = True
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/explore-mode", response_class=HTMLResponse)
+    async def switch_explore_mode(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+        state.mode = WebMode.EXPLORE
+        return RedirectResponse(url=f"/explore?lang={strings.lang}", status_code=303)
+
+    @app.get("/onboarding", response_class=HTMLResponse)
+    def onboarding_page(
+        request: Request,
+        exchange: str = Query(default="binanceusdm"),
+        lang: str = Query(default="id"),
+    ) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        selected = exchange.strip().lower()
+        try:
+            get_venue_capability(selected)
+        except UnknownVenueDriverError:
+            selected = "binanceusdm"
+        return HTMLResponse(
+            render_onboarding_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                venues=list_supported_venues(),
+                selected_exchange=selected,
+                public_ip=ip_provider(),
+            )
+        )
+
+    @app.post("/onboarding/validate", response_class=HTMLResponse)
+    async def onboarding_validate(
+        request: Request,
+        lang: str = Query(default="id"),
+    ) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        exch = form.get("exchange_id", "binanceusdm").strip().lower()
+        acc_id = form.get("account_id", "").strip()
+        api_key = form.get("api_key", "")
+        api_secret = form.get("api_secret", "")
+        passphrase = form.get("passphrase", "").strip() or None
+        scheme_raw = form.get("auth_scheme", "HMAC_SHA256")
+        venues = list_supported_venues()
+        pub_ip = ip_provider()
+
+        try:
+            profile = get_venue_capability(exch)
+            scheme = AuthScheme(scheme_raw)
+        except (UnknownVenueDriverError, ValueError) as exc:
+            return HTMLResponse(
+                render_onboarding_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    venues=venues,
+                    selected_exchange="binanceusdm",
+                    public_ip=pub_ip,
+                    flash_msg=str(exc),
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        if profile.requires_passphrase and passphrase is None:
+            return HTMLResponse(
+                render_onboarding_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    venues=venues,
+                    selected_exchange=exch,
+                    public_ip=pub_ip,
+                    flash_msg=f"Passphrase wajib diisi untuk {profile.display_name}.",
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        fmt = validate_exchange_api_secret_format(scheme, api_secret)
+        if not fmt.valid:
+            return HTMLResponse(
+                render_onboarding_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    venues=venues,
+                    selected_exchange=exch,
+                    public_ip=pub_ip,
+                    flash_msg=fmt.detail,
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        from datetime import UTC, datetime
+
+        ip_ok = form.get("ip_restricted") == "1"
+        perms = ExchangeApiPermissionSnapshot(
+            exchange_id=exch,
+            can_read=form.get("can_read") == "1",
+            can_trade_futures=form.get("can_trade_futures") == "1",
+            can_withdraw=form.get("can_withdraw") == "1",
+            can_internal_transfer=False,
+            ip_restricted=ip_ok,
+            whitelisted_ips=(f"{pub_ip.split(' ', maxsplit=1)[0]}/32",) if ip_ok else (),
+            verified_at=datetime.now(tz=UTC),
+        )
+        try:
+            rec = vault.store_credential(
+                account_id=acc_id,
+                exchange_id=exch,
+                api_key=api_key,
+                api_secret=api_secret,
+                passphrase=passphrase,
+                permissions=perms,
+                actor="local_web_ui",
+            )
+            if isinstance(storage, SQLiteAuditStorage):
+                storage.save_encrypted_credential(rec)
+            state.mode = WebMode.SHADOW
+        except (VaultError, ValueError) as exc:
+            return HTMLResponse(
+                render_onboarding_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    venues=venues,
+                    selected_exchange=exch,
+                    public_ip=pub_ip,
+                    flash_msg=str(exc),
+                    flash_ok=False,
+                ),
+                status_code=403,
+            )
+
+        return HTMLResponse(
+            render_onboarding_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                venues=venues,
+                selected_exchange=exch,
+                public_ip=pub_ip,
+                flash_msg=(
+                    f"Berhasil disimpan terenkripsi! Fingerprint: {rec.api_key_fingerprint} "
+                    "(Mode diatur ke SHADOW aman)."
+                ),
+                flash_ok=True,
+            )
+        )
+
+    @app.get("/risk", response_class=HTMLResponse)
+    def risk_page(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        return HTMLResponse(
+            render_risk_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                presets=list_risk_presets(),
+                preview=_current_risk_preview(),
+            )
+        )
+
+    @app.post("/risk/preview", response_class=HTMLResponse)
+    async def risk_preview_submit(
+        request: Request,
+        lang: str = Query(default="id"),
+    ) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        try:
+            equity = Decimal(form.get("equity_usdt", "100").strip())
+            risk_pct = Decimal(form.get("risk_pct", "0.005").strip())
+            max_lev = Decimal(form.get("max_leverage", "3").strip())
+            preview = compute_human_risk_preview(
+                equity_usdt=equity,
+                risk_per_trade_pct=risk_pct,
+                max_leverage=max_lev,
+                usd_to_idr_rate=cfg.usd_to_idr_rate,
+            )
+        except (InvalidOperation, ValueError) as exc:
+            return HTMLResponse(
+                render_risk_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    presets=list_risk_presets(),
+                    preview=_current_risk_preview(),
+                    flash_msg=str(exc),
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        if preview.requires_explicit_confirmation and form.get("confirm_high_leverage") != "1":
+            return HTMLResponse(
+                render_risk_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    presets=list_risk_presets(),
+                    preview=preview,
+                    flash_msg="Centang konfirmasi sadar risiko untuk leverage di atas 5x.",
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        state.equity_usdt = equity
+        state.risk_per_trade_pct = risk_pct
+        state.max_leverage = max_lev
+        return HTMLResponse(
+            render_risk_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                presets=list_risk_presets(),
+                preview=preview,
+                flash_msg="Pengaturan risiko diperbarui.",
+                flash_ok=True,
+            )
+        )
+
+    @app.get("/fees", response_class=HTMLResponse)
+    def fees_page(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        comparisons = fees.compare_execution_venues(
+            entry_role=ExecutionRole.MAKER,
+            exit_role=ExecutionRole.MAKER,
+            only_execution_enabled=False,
+        )
+        return HTMLResponse(render_fees_page(strings=strings, comparisons=comparisons))
+
+    @app.get("/explore", response_class=HTMLResponse)
+    def explore_page(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        return HTMLResponse(render_explore_page(strings=strings, venues=list_supported_venues()))
+
+    return app
