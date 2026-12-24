@@ -6,12 +6,14 @@ from src.storage.repositories import (
     StorageAuditSinkAdapter,
     WaveAllocationLogRecord,
 )
+from src.storage.sqlite_store import SQLiteAuditStorage
 
 __all__ = [
     "AppendOnlyViolationError",
     "AuditStorageProtocol",
     "DecisionLogRecord",
     "InMemoryAuditStorage",
+    "SQLiteAuditStorage",
     "StorageAuditSinkAdapter",
     "WaveAllocationLogRecord",
 ]
