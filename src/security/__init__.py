@@ -1,3 +1,11 @@
+from src.security.key_formats import (
+    ApiKeyExpiryStatus,
+    KeyFormatValidationResult,
+    PassphraseDerivedKeyConfig,
+    PassphraseDerivedKeyProvider,
+    evaluate_api_key_expiry_warning,
+    validate_exchange_api_secret_format,
+)
 from src.security.vault import (
     AuditAction,
     CredentialNotFoundError,
@@ -27,6 +35,7 @@ from src.security.vault import (
 )
 
 __all__ = [
+    "ApiKeyExpiryStatus",
     "AuditAction",
     "CredentialNotFoundError",
     "CredentialRevokedError",
@@ -40,8 +49,11 @@ __all__ = [
     "InMemoryAuditSink",
     "InsufficientPermissionError",
     "KeyEncryptionProvider",
+    "KeyFormatValidationResult",
     "KeyProviderError",
     "LocalEnvKeyProvider",
+    "PassphraseDerivedKeyConfig",
+    "PassphraseDerivedKeyProvider",
     "PolicyStaleError",
     "SecretScrubbingFilter",
     "VaultAuditEvent",
@@ -50,6 +62,8 @@ __all__ = [
     "VaultError",
     "WrappedKeyResult",
     "compute_api_key_fingerprint",
+    "evaluate_api_key_expiry_warning",
     "redact_secrets",
     "validate_api_key_policy",
+    "validate_exchange_api_secret_format",
 ]
