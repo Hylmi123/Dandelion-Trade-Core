@@ -40,6 +40,12 @@ dandelion-trade-core/
 │   ├── agents/quant-architect.agent.md
 │   └── workflows/ci.yml
 ├── src/
+│   ├── web/                      # Lightweight Local Web UI (127.0.0.1, zero Node.js)
+│   │   ├── session_security.py   # Host DNS-rebinding & CSRF session guards
+│   │   ├── risk_presets.py       # USDT/IDR risk calculator & bilingual ID/EN labels
+│   │   ├── templates.py          # XSS-safe HTML views
+│   │   ├── local_app.py          # FastAPI Local Web UI routes
+│   │   └── launcher.py           # Single-instance local launcher & KDF auto-unlock
 │   ├── pipeline.py               # End-to-end deterministic paper pipeline
 │   ├── models/schemas.py         # Strict UTC-aware Pydantic v2 contracts
 │   ├── indicators/talib_wrapper.py
@@ -93,7 +99,7 @@ dandelion-trade-core/
 
 * **`v1.0.0` (Released):** Core engine, live execution stack, zero-trust vault, control plane API, observability, MTF regime, footprint/VPIN, crypto flows/macro sentiment, ORCA/BOCPD/meta-labeler, scanner, Hot/Warm/Cold orchestrator, and scientific walk-forward lab.
 * **`v1.1.0` — Period 1 (Completed):** Zero-Docker WAL SQLite audit & crash-recovery store, cross-platform single-instance OS lock, 5-exchange 2026 capability matrix, RTT clock-offset sync, human-friendly error translator, Scrypt passphrase-derived KEK provider, Ed25519/RSA/CDP JWT key validators, and OKX/Bybit expiry alerts.
-* **`v1.3.0` — Period 2 (Next):** Lightweight Local Web UI (`127.0.0.1`, HTMX, zero Node.js), no-API-key explore mode, 3-step exchange onboarding wizard, Auto-IP detector, real-value risk slider, and 2-step kill-switch.
+* **`v1.3.0` — Period 2 (Completed):** Lightweight Local Web UI (`127.0.0.1`, zero Node.js, Host/CSRF/CSP hardened), no-API-key Explore mode, 3-step exchange onboarding wizard, Auto-IP detector, USDT/IDR risk calculator with high-leverage confirmation, fee comparison table, Safe-to-Close-Laptop indicator, bilingual `ID/EN` interface, and single-instance launcher.
 * **`v1.6.0` — Period 3:** Laptop Safety Shield (`Keep-Awake`, battery `<15%` guard, *Safe-to-Close-Laptop* banner), `ccxt.pro` WebSocket fabric, cross-venue order-flow & Quarter-Hour imbalance collector, and optional Telegram mobile alerts/kill-switch.
 * **`v2.0.0` — Period 4:** Visual Backtest & Ablation UI, Smart Venue Hint, 14-day `SHADOW_DRY_RUN` validation, and one-click Windows/macOS launchers. *(Model B cloud micro-worker planned post-`v2.0`.)*
 
@@ -125,8 +131,12 @@ pip install -e ".[dev]"
 docker build -t dandelion-trade-core:latest .
 docker run --rm dandelion-trade-core:latest
 ```
+### Launch Lightweight Local Web UI (Model A)
+```bash
+uv run python -m src.web.launcher
+```
+*(Opens `http://127.0.0.1:8765/?token=...` automatically in your default browser; set `DANDELION_MASTER_PASSPHRASE` optionally for persistent Scrypt-encrypted local credential storage.)*
 
----
 
 ## Documentation, Security & License
 
