@@ -73,13 +73,17 @@ dandelion-trade-core/
 │   │   ├── repositories.py       # AuditStorageProtocol & InMemoryAuditStorage
 │   │   └── sqlite_store.py       # Zero-Docker WAL SQLite store & crash-restart recovery
 │   ├── api/control_plane.py      # RBAC FastAPI control plane (/healthz, /readyz, /metrics)
+│   ├── api/asgi.py               # Module-level FastAPI ASGI entrypoint
+│   ├── notifications/            # Zero-dep Telegram alerts & 2-step kill-switch
 │   ├── observability/            # Structured JSON logging & Prometheus metrics
 │   ├── regime/mtf_regime.py      # Causal MTF regime classifier (KER/TSMOM/hysteresis)
 │   ├── microstructure/footprint.py # O(1) incremental footprint, VPIN & dollar bars
+│   │   └── cross_venue_flow.py   # Cross-venue CVD, quarter-hour 4-12h & liq burst monitor
 │   ├── fundamentals/             # Point-in-time crypto flows, macro calendar & FGI matrix
 │   ├── intelligence/             # ORCA correlation, GARCH-t BOCPD, Hedge & Ridge meta-labeler
 │   ├── scanner/universe_scanner.py
 │   ├── runtime/
+│   │   └── laptop_guard.py       # Keep-Awake, battery <15% guard & safe-close check
 │   │   ├── orchestrator.py       # 3-speed Hot/Warm/Cold orchestrator & WS watchdog
 │   │   └── single_instance.py    # Cross-platform OS file lock & port check
 │   └── backtest/                 # SimulatedPerpExchange, DSR/Cost-Stress/Placebo & WFO
@@ -100,7 +104,7 @@ dandelion-trade-core/
 * **`v1.0.0` (Released):** Core engine, live execution stack, zero-trust vault, control plane API, observability, MTF regime, footprint/VPIN, crypto flows/macro sentiment, ORCA/BOCPD/meta-labeler, scanner, Hot/Warm/Cold orchestrator, and scientific walk-forward lab.
 * **`v1.1.0` — Period 1 (Completed):** Zero-Docker WAL SQLite audit & crash-recovery store, cross-platform single-instance OS lock, 5-exchange 2026 capability matrix, RTT clock-offset sync, human-friendly error translator, Scrypt passphrase-derived KEK provider, Ed25519/RSA/CDP JWT key validators, and OKX/Bybit expiry alerts.
 * **`v1.3.0` — Period 2 (Completed):** Lightweight Local Web UI (`127.0.0.1`, zero Node.js, Host/CSRF/CSP hardened), no-API-key Explore mode, 3-step exchange onboarding wizard, Auto-IP detector, USDT/IDR risk calculator with high-leverage confirmation, fee comparison table, Safe-to-Close-Laptop indicator, bilingual `ID/EN` interface, and single-instance launcher.
-* **`v1.6.0` — Period 3:** Laptop Safety Shield (`Keep-Awake`, battery `<15%` guard, *Safe-to-Close-Laptop* banner), `ccxt.pro` WebSocket fabric, cross-venue order-flow & Quarter-Hour imbalance collector, and optional Telegram mobile alerts/kill-switch.
+* **`v1.6.0` — Period 3 (Completed):** Laptop Safety Shield (`Keep-Awake`, battery `<15%` guard, safe-close reconciliation), cross-venue order flow (`CVD`, Quarter-Hour `4–12h` imbalance, sanitized liquidation bursts), zero-dependency Telegram alerts & 2-step kill-switch, module-level ASGI entrypoint (`src/api/asgi.py`), formal `THREAT_MODEL.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docker-compose.yml`, `.devcontainer`, and GitHub Wiki.
 * **`v2.0.0` — Period 4:** Visual Backtest & Ablation UI, Smart Venue Hint, 14-day `SHADOW_DRY_RUN` validation, and one-click Windows/macOS launchers. *(Model B cloud micro-worker planned post-`v2.0`.)*
 
 ---
