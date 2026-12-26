@@ -1,0 +1,44 @@
+# Optional container stack (primarily for Model B / server deployments or local TimescaleDB testing).
+# Model A laptop users do NOT need Docker—run `uv run python -m src.web.launcher` directly.
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dandelion
+      POSTGRES_USER: dandelion
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - tsdb_data:/var/lib/postgresql/data
+      - ./src/storage/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dandelion -d dandelion"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["test"]
+    command:
+      [
+        "python",
+        "-m",
+        "pytest",
+        "-v",
+        "--cov=src",
+        "--cov-report=term-missing",
+        "--cov-fail-under=80",
+      ]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  tsdb_data:
