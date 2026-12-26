@@ -39,13 +39,12 @@ def test_local_runtime_bundle_lock_passphrase_reload_and_url(tmp_path: Path) -> 
         cfg,
         master_passphrase=passphrase,
         public_ip_provider=lambda: "203.0.113.10",
+        clock=lambda: _NOW,
     )
     try:
-        # Second concurrent instance blocked by OS single-instance lock
         with pytest.raises(InstanceAlreadyRunningError):
-            build_local_runtime_bundle(cfg, master_passphrase=passphrase)
+            build_local_runtime_bundle(cfg, master_passphrase=passphrase, clock=lambda: _NOW)
 
-        # Store a credential in Vault + SQLite
         rec = bundle_1.vault.store_credential(
             account_id="acc_lap",
             exchange_id="binanceusdm",
@@ -74,11 +73,11 @@ def test_local_runtime_bundle_lock_passphrase_reload_and_url(tmp_path: Path) -> 
     finally:
         bundle_1.close()
 
-    # Re-opening with the same passphrase reloads KDF salt & decrypts persisted credential
     bundle_2 = build_local_runtime_bundle(
         cfg,
         master_passphrase=passphrase,
         public_ip_provider=lambda: "203.0.113.10",
+        clock=lambda: _NOW,
     )
     try:
         with bundle_2.vault.scoped_decrypt("acc_lap", "binanceusdm") as creds:
