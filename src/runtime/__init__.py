@@ -1,3 +1,11 @@
+from src.runtime.laptop_guard import (
+    BatteryStatus,
+    KeepAwakeController,
+    LaptopSafetyConfig,
+    LaptopSafetyGuard,
+    SafeCloseReport,
+    read_system_battery_status,
+)
 from src.runtime.orchestrator import (
     ColdContextCache,
     ColdContextSnapshot,
@@ -14,16 +22,22 @@ from src.runtime.orchestrator import (
 )
 
 __all__ = [
+    "BatteryStatus",
     "ColdContextCache",
     "ColdContextSnapshot",
     "ComposedRiskDecision",
     "HotPathOrchestrator",
+    "KeepAwakeController",
+    "LaptopSafetyConfig",
+    "LaptopSafetyGuard",
     "OrchestrationConfig",
     "OrchestrationStepResult",
     "RuntimeMode",
+    "SafeCloseReport",
     "WarmContextCache",
     "WarmSymbolSnapshot",
     "WatchdogStatus",
     "WebSocketHeartbeatWatchdog",
     "compose_risk_adjustment",
+    "read_system_battery_status",
 ]
