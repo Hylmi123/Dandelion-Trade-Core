@@ -4,6 +4,8 @@ import secrets
 import threading
 import urllib.request
 import webbrowser
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from urllib.error import URLError
 
@@ -20,6 +22,7 @@ from src.storage.sqlite_store import SQLiteAuditStorage
 from src.web.local_app import LocalDashboardState, LocalWebConfig, create_local_web_app
 from src.web.session_security import LocalSessionGuard
 
+ClockFn = Callable[[], datetime]
 _DEFAULT_DATA_DIR = Path.home() / ".dandelion"
 _KDF_STATE_KEY = "vault:kdf_config"
 
@@ -130,6 +133,7 @@ def build_local_runtime_bundle(
     *,
     master_passphrase: str | None = None,
     public_ip_provider: object | None = None,
+    clock: ClockFn | None = None,
 ) -> LocalRuntimeBundle:
     """Initialize single-instance lock, SQLite WAL store, Vault, and Local Web UI."""
     cfg = config or LocalWebLaunchConfig()
@@ -153,11 +157,11 @@ def build_local_runtime_bundle(
         scrypt_n=cfg.scrypt_n,
     )
     sink = StorageAuditSinkAdapter(storage)
-    vault = CredentialVault(key_provider, audit_sink=sink)
+    vault = CredentialVault(key_provider, audit_sink=sink, clock=clock)
     for rec in storage.load_encrypted_credentials():
         vault.load_external_record(rec)
 
-    breaker = CircuitBreaker()
+    breaker = CircuitBreaker(clock=clock)
     guard = LocalSessionGuard()
     ip_fn = public_ip_provider if callable(public_ip_provider) else fetch_public_ipv4
     app = create_local_web_app(
@@ -168,6 +172,7 @@ def build_local_runtime_bundle(
         config=LocalWebConfig(require_session_auth=True, default_lang=cfg.default_lang),
         dashboard_state=LocalDashboardState(),
         public_ip_provider=ip_fn,
+        clock=clock,
     )
     return LocalRuntimeBundle(
         app=app,
