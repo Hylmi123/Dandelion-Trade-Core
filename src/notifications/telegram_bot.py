@@ -101,7 +101,7 @@ class UrllibTelegramTransport:
             raw = resp.read().decode("utf-8", errors="replace")
         parsed = json.loads(raw)
         if not isinstance(parsed, dict):
-            raise ValueError("Telegram API returned a non-object JSON payload.")
+            raise TypeError("Telegram API returned a non-object JSON payload.")
         return {str(k): v for k, v in parsed.items()}
 
 
@@ -145,7 +145,8 @@ class TelegramNotifier:
                     return AlertDeliveryResult(sent_count=0, skipped_cooldown=True)
 
         safe_text = self._scrub(f"[{severity.value}] {title}\n{body}")
-        url = f"https://api.telegram.org/bot{self._config.bot_token.get_secret_value()}/sendMessage"
+        token = self._config.bot_token.get_secret_value()
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
         sent = 0
         errors: list[str] = []
 
@@ -161,7 +162,14 @@ class TelegramNotifier:
                 else:
                     desc = str(resp.get("description") or "unknown error")
                     errors.append(self._scrub(f"chat={chat_id}: {desc}"))
-            except (URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            except (
+                URLError,
+                TimeoutError,
+                OSError,
+                TypeError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
                 errors.append(self._scrub(f"chat={chat_id}: {type(exc).__name__}: {exc}"))
 
         if dedup_key is not None and sent > 0:
