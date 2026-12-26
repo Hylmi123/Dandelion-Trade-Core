@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `CONTRIBUTING.md`, `docker-compose.yml`, and `.devcontainer/devcontainer.json`.
 - Planned for Period 3 (`v1.6.0`): Laptop Safety Shield, `ccxt.pro` cross-venue order flow, and optional Telegram mobile alerts/kill-switch.
 
+## [1.6.0] — 2026-12-26
+### Added
+- **Laptop Safety Shield (`src/runtime/laptop_guard.py`):** Cross-platform battery reader (`windows_api`, `linux_sysfs`, `macos_pmset`), `KeepAwakeController` (`SetThreadExecutionState` / `caffeinate`), critical-battery entry pausing (`<15%` discharging), and `prepare_safe_close()` canceling resting entry orders while verifying server-side `reduceOnly` SL protection.
+- **Cross-Venue Order Flow (`src/microstructure/cross_venue_flow.py`):** `CrossVenueFlowAggregator` with `ctVal` scaling and stale-venue exclusion, causal `QuarterHourImbalanceTracker` (`4–12h` opening imbalance), and `SanitizedLiquidationMonitor` filtering delayed OKX/bankruptcy-price/sampled liquidation streams.
+- **Telegram Alerts & Remote Kill-Switch (`src/notifications/telegram_bot.py`):** Zero-dependency `urllib` notifier with `SecretStr` scrubbing, dedup cooldowns, critical bypasses, strict `chat_id` allowlist, replay protection, and 2-step `/kill` confirmation (disallowing `/reset` over Telegram).
+- **Module-Level ASGI Entrypoint (`src/api/asgi.py`):** Fail-closed FastAPI `app` exposing `/health`, `/healthz`, `/readyz`, and `/metrics` for `uvicorn` and container scanners.
+- **Governance & Onboarding Docs:** Added `THREAT_MODEL.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docker-compose.yml`, `.devcontainer/devcontainer.json`, and 6-page GitHub Wiki.
+  
 ## [1.3.0] — 2026-12-24
 ### Added
 - Lightweight, zero-Node.js **Local Web UI** (`src/web/templates.py`, `src/web/local_app.py`, `src/web/launcher.py`) locked to `127.0.0.1` with DNS-rebinding Host checks, session/CSRF tokens, CSP headers, and `html.escape()` XSS protection.
