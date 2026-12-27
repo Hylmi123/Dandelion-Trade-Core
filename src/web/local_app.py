@@ -24,6 +24,7 @@ from src.security.vault import (
 )
 from src.storage.repositories import AuditStorageProtocol
 from src.storage.sqlite_store import SQLiteAuditStorage
+from src.version import APP_VERSION
 from src.web.risk_presets import (
     RiskPreviewResult,
     compute_human_risk_preview,
@@ -115,7 +116,7 @@ def create_local_web_app(
 
     app = FastAPI(
         title="dandelion-trade-core Local Web UI",
-        version="1.3.0",
+        version=APP_VERSION,
         docs_url=None,
         redoc_url=None,
     )
