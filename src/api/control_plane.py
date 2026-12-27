@@ -34,6 +34,7 @@ from src.security.vault import (
     VaultAuditEvent,
 )
 from src.storage.repositories import AuditStorageProtocol
+from src.version import APP_VERSION
 
 ClockFn = Callable[[], datetime]
 
@@ -242,7 +243,7 @@ def create_control_plane_app(
 
     app = FastAPI(
         title="dandelion-trade-core Control Plane",
-        version="1.6.0",
+        version=APP_VERSION,
         docs_url=None,
         redoc_url=None,
     )
