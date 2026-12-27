@@ -94,6 +94,14 @@ select = [
     "S110",
     "PYI034",
 ]
+ignore = [
+    # Keep (str, Enum) for now; migrate to StrEnum in a dedicated refactor PR
+    "UP042",
+    # Allow typographic punctuation (e.g. en-dash) in localized UI strings
+    "RUF001",
+    # Dict comprehension preserves explicit dict[str, object] invariance under mypy --strict
+    "C416",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["src"]
