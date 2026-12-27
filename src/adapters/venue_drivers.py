@@ -362,7 +362,9 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
             ),
             retryable=False,
         )
-    if "-2015" in msg or "ip" in msg and ("whitelist" in msg or "invalid" in msg or "restrict" in msg):
+    if "-2015" in msg or (
+        "ip" in msg and ("whitelist" in msg or "invalid" in msg or "restrict" in msg)
+    ):
         return UserFriendlyErrorHint(
             error_code="IP_OR_PERMISSION_DENIED",
             title="IP Whitelist atau izin API tidak cocok",
@@ -413,7 +415,7 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
             action_hint="Periksa saldo dompet Futures Anda atau kecilkan max risk / equity sesi.",
             retryable=False,
         )
-    if "expired" in msg or "api key" in msg and "invalid" in msg:
+    if "expired" in msg or ("api key" in msg and "invalid" in msg):
         return UserFriendlyErrorHint(
             error_code="API_KEY_INVALID_OR_EXPIRED",
             title="API key tidak valid atau sudah kedaluwarsa",
