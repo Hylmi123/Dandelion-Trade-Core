@@ -19,6 +19,7 @@ from src.security.key_formats import PassphraseDerivedKeyConfig, PassphraseDeriv
 from src.security.vault import CredentialVault, KeyEncryptionProvider, LocalEnvKeyProvider
 from src.storage.repositories import StorageAuditSinkAdapter
 from src.storage.sqlite_store import SQLiteAuditStorage
+from src.version import APP_VERSION
 from src.web.local_app import LocalDashboardState, LocalWebConfig, create_local_web_app
 from src.web.session_security import LocalSessionGuard
 
@@ -83,7 +84,7 @@ def fetch_public_ipv4(*, timeout_seconds: float = 2.0) -> str:
     """Best-effort lookup of current laptop public IPv4 for exchange whitelist display."""
     req = urllib.request.Request(
         "https://api.ipify.org",
-        headers={"User-Agent": "dandelion-trade-core/1.3"},
+        headers={"User-Agent": f"dandelion-trade-core/{APP_VERSION}"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:

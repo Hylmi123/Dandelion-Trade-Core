@@ -38,7 +38,7 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Lint (ruff)
-        run: uv run ruff check src tests
+        run: uv run ruff check --output-format=github src tests
 
       - name: Type check (mypy)
         run: uv run mypy src
