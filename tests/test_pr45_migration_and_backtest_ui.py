@@ -64,16 +64,13 @@ def test_sqlite_v1_to_v2_migration_backup_idempotency_and_bars(tmp_path: Path) -
     assert mig_1.already_current is False
     assert mig_1.backup_path is not None and mig_1.backup_path.exists()
 
-    # Second run is idempotent
     mig_2 = migrate_sqlite_v1_to_v2(db_file, backup_dir=bak_dir)
     assert mig_2.already_current is True
     assert mig_2.backup_path is None
 
-    # Existing v1 audit rows remain intact
     with SQLiteAuditStorage(db_file) as store:
         assert store.count_summary()["decisions"] == 1
 
-    # Round-trip exact Decimal historical bars
     bars = [
         BacktestBar(
             candle=Candle(
@@ -101,10 +98,18 @@ def test_smart_venue_hint_and_backtest_web_ui_and_launchers(tmp_path: Path) -> N
     registry = build_default_fee_registry()
     hint = compute_smart_venue_hint(
         registry,
-        funding_rates_by_venue={"binanceusdm": Decimal("0.0005"), "okx": Decimal("0.0001")},
+        funding_rates_by_venue={
+            "binanceusdm": Decimal("0.0005"),
+            "bitget": Decimal("0.0005"),
+            "bybit": Decimal("0.0005"),
+            "gate": Decimal("0.0005"),
+            "kucoinfutures": Decimal("0.0005"),
+            "okx": Decimal("0.0001"),
+        },
     )
-    assert hint.exchange_id == "okx"  # lower effective fee + funding drag than binance here
-    assert hint.exchange_id != "hyperliquid"  # benchmark-only venue excluded
+    assert hint.exchange_id == "okx"
+    assert hint.effective_cost_bps == Decimal("5.0000")
+    assert hint.exchange_id != "hyperliquid"
 
     store = SQLiteAuditStorage(tmp_path / "ui.db")
     kms = LocalEnvKeyProvider({"k1": secrets.token_bytes(32)}, active_key_version="k1")
