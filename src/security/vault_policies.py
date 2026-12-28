@@ -4,13 +4,12 @@ from datetime import datetime
 from src.security.vault_models import (
     ExchangeApiPermissionSnapshot,
     ForbiddenPermissionError,
-    IPWhitelistError,
     InsufficientPermissionError,
+    IPWhitelistError,
     PolicyStaleError,
     ensure_utc,
     utc_now,
 )
-
 
 def parse_ip_or_network(raw_entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
     """Parse an IP/CIDR entry and strictly forbid 0.0.0.0/0 or ::/0 wildcards."""
