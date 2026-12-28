@@ -181,7 +181,7 @@ def compute_human_risk_preview(
 
 
 class UIStrings(BaseModel):
-    """Lightweight bilingual label bundle (Indonesian & English) for Local Web UI."""
+    """Complete bilingual label bundle (Indonesian & English) for Local Web UI."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -190,6 +190,7 @@ class UIStrings(BaseModel):
     nav_onboarding: str
     nav_risk: str
     nav_fees: str
+    nav_backtest: str
     nav_explore: str
     safe_close_title: str
     unsafe_close_title: str
@@ -199,6 +200,21 @@ class UIStrings(BaseModel):
     pause_entries_button: str
     resume_entries_button: str
     kill_switch_button: str
+    kill_modal_title: str
+    kill_modal_body: str
+    kill_modal_confirm: str
+    cancel_label: str
+    status_normal: str
+    status_tripped: str
+    connected_accounts_title: str
+    connected_accounts_tip: str
+    no_accounts_msg: str
+    starter_title: str
+    starter_step_1: str
+    starter_step_2: str
+    starter_step_3: str
+    copy_ip_btn: str
+    copied_label: str
 
 
 _STRINGS: dict[str, UIStrings] = {
@@ -208,6 +224,7 @@ _STRINGS: dict[str, UIStrings] = {
         nav_onboarding="Hubungkan Bursa",
         nav_risk="Kalkulator Risiko",
         nav_fees="Biaya Platform",
+        nav_backtest="Lab Backtest",
         nav_explore="Mode Jelajah",
         safe_close_title="AMAN UNTUK TUTUP LAPTOP",
         unsafe_close_title="JANGAN TUTUP LAPTOP — ADA ORDER ENTRY AKTIF",
@@ -217,6 +234,27 @@ _STRINGS: dict[str, UIStrings] = {
         pause_entries_button="Jeda Entry Baru",
         resume_entries_button="Lanjutkan Entry",
         kill_switch_button="Tombol Darurat (Kill-Switch)",
+        kill_modal_title="Aktifkan Tombol Darurat (Kill-Switch)?",
+        kill_modal_body=(
+            "Sistem akan langsung menghentikan semua pembukaan posisi baru di seluruh akun. "
+            "Order Stop-Loss yang sudah ada di bursa tetap aktif melindungi posisi terbuka."
+        ),
+        kill_modal_confirm="Ya, Hentikan Semua Entry Sekarang",
+        cancel_label="Batal",
+        status_normal="NORMAL",
+        status_tripped="KILL-SWITCH AKTIF",
+        connected_accounts_title="Akun Bursa Terhubung",
+        connected_accounts_tip=(
+            "API Key Anda dienkripsi dengan AES-256-GCM dan tidak pernah disimpan "
+            "sebagai teks biasa (Zero Plaintext)."
+        ),
+        no_accounts_msg="Belum ada API key terhubung (berjalan aman di Mode Jelajah).",
+        starter_title="Mulai dalam 3 Langkah Mudah",
+        starter_step_1="1. Simulasi Risiko — Hitung batas rugi aman dalam USDT & Rupiah.",
+        starter_step_2="2. Uji Coba Backtest — Uji strategi dengan data historis CSV.",
+        starter_step_3="3. Hubungkan Bursa — Daftarkan API key read/trade ber-IP Whitelist.",
+        copy_ip_btn="Salin IP",
+        copied_label="Tersalin!",
     ),
     "en": UIStrings(
         lang="en",
@@ -224,6 +262,7 @@ _STRINGS: dict[str, UIStrings] = {
         nav_onboarding="Connect Exchange",
         nav_risk="Risk Calculator",
         nav_fees="Platform Fees",
+        nav_backtest="Backtest Lab",
         nav_explore="Explore Mode",
         safe_close_title="SAFE TO CLOSE LAPTOP",
         unsafe_close_title="DO NOT CLOSE — ACTIVE ENTRY ORDERS",
@@ -233,6 +272,26 @@ _STRINGS: dict[str, UIStrings] = {
         pause_entries_button="Pause New Entries",
         resume_entries_button="Resume Entries",
         kill_switch_button="Emergency Kill-Switch",
+        kill_modal_title="Activate Emergency Kill-Switch?",
+        kill_modal_body=(
+            "This immediately blocks all new entry orders across every connected account. "
+            "Existing exchange Stop-Loss orders remain active to protect open positions."
+        ),
+        kill_modal_confirm="Yes, Stop All New Entries Now",
+        cancel_label="Cancel",
+        status_normal="NORMAL",
+        status_tripped="KILL-SWITCH ACTIVE",
+        connected_accounts_title="Connected Exchange Accounts",
+        connected_accounts_tip=(
+            "Your API Keys are encrypted with AES-256-GCM and are never stored as plaintext."
+        ),
+        no_accounts_msg="No API keys connected yet (running safely in Explore Mode).",
+        starter_title="Get Started in 3 Easy Steps",
+        starter_step_1="1. Risk Calculator — Preview your max loss per trade in USDT & IDR.",
+        starter_step_2="2. Backtest Lab — Validate strategy performance on historical CSV data.",
+        starter_step_3="3. Connect Exchange — Add a read/trade API key with IP Whitelist.",
+        copy_ip_btn="Copy IP",
+        copied_label="Copied!",
     ),
 }
 

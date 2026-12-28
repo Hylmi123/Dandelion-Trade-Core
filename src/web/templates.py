@@ -1,84 +1,98 @@
+import json
 from decimal import Decimal
 from html import escape
 
-from src.adapters.venue_drivers import VenueCapabilityProfile
+from src.adapters.venue_drivers import AuthScheme, VenueCapabilityProfile
 from src.fees.fee_registry import VenueFeeComparison
-from src.web.risk_presets import (
-    RiskPresetSpec,
-    RiskPreviewResult,
-    UIStrings,
-)
+from src.web.risk_presets import RiskPresetSpec, RiskPreviewResult, UIStrings
+from src.web.ui_assets import UI_CSS, UI_JS
 
-_CSS = """
-body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;
-margin:0;padding:0;line-height:1.5}
-.wrap{max-width:980px;margin:0 auto;padding:20px}
-nav{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;
-background:#1e293b;padding:12px 18px;border-radius:10px;margin-bottom:18px}
-nav a{color:#cbd5e1;text-decoration:none;font-weight:600;padding:6px 10px;border-radius:6px}
-nav a:hover{background:#334155;color:#fff}
-.card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:18px;margin-bottom:16px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
-.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700}
-.ok{background:#065f46;color:#d1fae5}.warn{background:#92400e;color:#fef3c7}
-.danger{background:#991b1b;color:#fee2e2}.info{background:#1e40af;color:#dbeafe}
-button,.btn{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;
-font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
-.btn-danger{background:#dc2626}.btn-warn{background:#d97706}.btn-ok{background:#059669}
-input,select,textarea{width:100%;box-sizing:border-box;padding:8px 10px;margin:6px 0 12px;
-border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:8px 10px;border-bottom:1px solid #334155;text-align:left}
-.flash{padding:12px 16px;border-radius:8px;margin-bottom:14px;font-weight:600}
-"""
+
+def _tooltip(tip_text: str) -> str:
+    return (
+        "<span class='tip-wrap' tabindex='0'>"
+        "<span class='tip-icon'>?</span>"
+        f"<span class='tip-box'>{escape(tip_text)}</span></span>"
+    )
 
 
 def _render_layout(
     *,
     title: str,
     strings: UIStrings,
+    current_path: str,
+    csp_nonce: str,
     body_html: str,
     flash_html: str = "",
 ) -> str:
     lang = escape(strings.lang)
     other_lang = "en" if strings.lang == "id" else "id"
     other_label = "EN" if strings.lang == "id" else "ID"
-    backtest_label = "Lab Backtest" if strings.lang == "id" else "Backtest Lab"
+    dirty_warn = (
+        "Ada input belum disimpan. Tetap ganti bahasa?"
+        if strings.lang == "id"
+        else "You have unsaved inputs. Switch language anyway?"
+    )
+    nav_items = (
+        ("/", strings.nav_dashboard),
+        ("/onboarding", strings.nav_onboarding),
+        ("/risk", strings.nav_risk),
+        ("/fees", strings.nav_fees),
+        ("/backtest", strings.nav_backtest),
+        ("/explore", strings.nav_explore),
+    )
+    links_html = "".join(
+        f"<a href='{path}?lang={lang}' "
+        f"class='{'active' if current_path == path else ''}'>{escape(lbl)}</a>"
+        for path, lbl in nav_items
+    )
     return (
         f"<!doctype html><html lang='{lang}'><head><meta charset='utf-8'>"
         f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>{escape(title)} — dandelion-trade-core</title>"
-        f"<style>{_CSS}</style></head><body><div class='wrap'>"
-        "<nav><div><strong>Dandelion Trade Core</strong></div>"
-        "<div style='display:flex;gap:8px;flex-wrap:wrap;align-items:center'>"
-        f"<a href='/?lang={lang}'>{escape(strings.nav_dashboard)}</a>"
-        f"<a href='/onboarding?lang={lang}'>{escape(strings.nav_onboarding)}</a>"
-        f"<a href='/risk?lang={lang}'>{escape(strings.nav_risk)}</a>"
-        f"<a href='/fees?lang={lang}'>{escape(strings.nav_fees)}</a>"
-        f"<a href='/backtest?lang={lang}'>{escape(backtest_label)}</a>"
-        f"<a href='/explore?lang={lang}'>{escape(strings.nav_explore)}</a>"
-        f"<a href='/?lang={other_lang}' class='badge info'>{other_label}</a>"
-        f"</div></nav>{flash_html}{body_html}</div></body></html>"
+        f"<title>{escape(title)} - dandelion-trade-core</title>"
+        f"<style>{UI_CSS}</style></head><body>"
+        "<div id='dtc-toasts' class='toast-box' aria-live='polite'></div>"
+        "<div class='wrap'><nav><div><strong>Dandelion Trade Core</strong></div>"
+        f"<div class='nav-links'>{links_html}"
+        f"<a id='dtc-lang-switch' href='{escape(current_path)}?lang={other_lang}' "
+        f"data-next-lang='{other_lang}' data-dirty-warn='{escape(dirty_warn)}' "
+        f"class='badge info'>{other_label}</a></div></nav>"
+        f"{flash_html}{body_html}</div>"
+        f"<script nonce='{escape(csp_nonce)}'>{UI_JS}</script></body></html>"
     )
 
 
-def render_login_page(*, strings: UIStrings, error_msg: str = "") -> str:
+def render_login_page(*, strings: UIStrings, csp_nonce: str, error_msg: str = "") -> str:
     err = f"<div class='flash danger'>{escape(error_msg)}</div>" if error_msg else ""
+    heading = "Buka Dashboard Lokal" if strings.lang == "id" else "Unlock Local Dashboard"
+    desc = (
+        "Masukkan token sesi startup dari launcher untuk membuka kontrol lokal."
+        if strings.lang == "id"
+        else "Enter the startup session token printed by the launcher."
+    )
+    btn_txt = "Buka Dashboard" if strings.lang == "id" else "Unlock"
     body = (
-        "<div class='card'><h2>Akses Sesi Lokal / Local Session Unlock</h2>"
-        "<p>Masukkan token sesi startup dari launcher untuk membuka dashboard lokal.</p>"
+        f"<div class='card'><h2>{heading}</h2><p>{desc}</p>"
         "<form method='post' action='/session/unlock'>"
         "<label>Session Token</label>"
         "<input type='password' name='session_token' required autocomplete='off'>"
-        "<button type='submit'>Buka Dashboard / Unlock</button></form></div>"
+        f"<button type='submit'>{btn_txt}</button></form></div>"
     )
-    return _render_layout(title="Unlock", strings=strings, body_html=body, flash_html=err)
+    return _render_layout(
+        title="Unlock",
+        strings=strings,
+        current_path="/",
+        csp_nonce=csp_nonce,
+        body_html=body,
+        flash_html=err,
+    )
 
 
 def render_dashboard_page(
     *,
     strings: UIStrings,
     csrf_token: str,
+    csp_nonce: str,
     mode_label: str,
     safe_to_close: bool,
     active_entry_orders: int,
@@ -100,50 +114,105 @@ def render_dashboard_page(
     safe_cls = "ok" if safe_to_close else "danger"
     safe_title = strings.safe_close_title if safe_to_close else strings.unsafe_close_title
     breaker_badge = (
-        "<span class='badge danger'>KILL-SWITCH AKTIF</span>"
+        f"<span class='badge danger'>{escape(strings.status_tripped)}</span>"
         if global_tripped
-        else "<span class='badge ok'>NORMAL</span>"
+        else f"<span class='badge ok'>{escape(strings.status_normal)}</span>"
     )
     pause_action = "/actions/resume" if entries_paused else "/actions/pause"
     pause_label = strings.resume_entries_button if entries_paused else strings.pause_entries_button
 
+    stats_line = (
+        f"Order entry aktif: <strong>{active_entry_orders}</strong> | "
+        f"Posisi terbuka: <strong>{open_positions_count}</strong> | "
+        f"Log audit: <strong>{audit_counts.get('execution_telemetry', 0)}</strong> eksekusi"
+        if strings.lang == "id"
+        else f"Active entry orders: <strong>{active_entry_orders}</strong> | "
+        f"Open positions: <strong>{open_positions_count}</strong> | "
+        f"Audit logs: <strong>{audit_counts.get('execution_telemetry', 0)}</strong> fills"
+    )
+
+    stepper_html = ""
+    if not connected_accounts:
+        stepper_html = (
+            f"<div class='card'><h3>{escape(strings.starter_title)}</h3>"
+            "<div class='stepper'>"
+            f"<a class='step-item' href='/risk?lang={lang}'>{escape(strings.starter_step_1)}</a>"
+            "<a class='step-item' "
+            f"href='/backtest?lang={lang}'>{escape(strings.starter_step_2)}</a>"
+            "<a class='step-item' "
+            f"href='/onboarding?lang={lang}'>{escape(strings.starter_step_3)}</a>"
+            "</div></div>"
+        )
+
+    th_acc = "Akun" if strings.lang == "id" else "Account"
+    th_ex = "Bursa" if strings.lang == "id" else "Exchange"
     acc_rows = "".join(
         f"<tr><td>{escape(acc)}</td><td>{escape(exch)}</td><td><code>{escape(fp)}</code></td></tr>"
         for acc, exch, fp in connected_accounts
-    ) or "<tr><td colspan='3'>Belum ada API key (berjalan di Mode Jelajah).</td></tr>"
+    ) or f"<tr><td colspan='3'>{escape(strings.no_accounts_msg)}</td></tr>"
+
+    modal_html = (
+        "<div id='dtc-kill-modal' class='modal-bg' role='dialog' aria-modal='true'>"
+        "<div class='modal-card'>"
+        f"<h3 style='margin-top:0'>{escape(strings.kill_modal_title)}</h3>"
+        f"<p>{escape(strings.kill_modal_body)}</p>"
+        "<div style='display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap'>"
+        "<button type='button' id='btn-cancel-kill' class='btn-ghost'>"
+        f"{escape(strings.cancel_label)}</button>"
+        f"<form id='form-kill-confirm' method='post' action='/actions/kill-switch?lang={lang}'>"
+        f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+        "<input type='hidden' name='confirmation' value='CONFIRM_KILL'>"
+        f"<button type='submit' class='btn-danger'>{escape(strings.kill_modal_confirm)}</button>"
+        "</form></div></div></div>"
+    )
 
     body = (
         f"<div class='card'><div class='badge {safe_cls}'>{escape(safe_title)}</div>"
         f" <span class='badge info'>{escape(mode_label)}</span> {breaker_badge}"
-        f"<p>Order entry aktif: <strong>{active_entry_orders}</strong> | "
-        f"Posisi terbuka: <strong>{open_positions_count}</strong> | "
-        f"Log audit: <strong>{audit_counts.get('execution_telemetry', 0)}</strong> eksekusi</p>"
-        f"<p>{escape(selected_risk_summary)}</p>"
+        f"<p>{stats_line}</p><p>{escape(selected_risk_summary)}</p>"
         "<div style='display:flex;gap:10px;flex-wrap:wrap'>"
-        f"<form method='post' action='{pause_action}?lang={lang}'>"
+        f"<form method='post' action='{pause_action}?lang={lang}' data-ajax='true'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
         f"<button type='submit' class='btn-warn'>{escape(pause_label)}</button></form>"
-        f"<form method='post' action='/actions/kill-switch?lang={lang}'>"
-        f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
-        "<input type='hidden' name='confirmation' value='CONFIRM_KILL'>"
-        f"<button type='submit' class='btn-danger'>{escape(strings.kill_switch_button)}</button>"
-        "</form></div></div>"
-        "<div class='card'><h3>Akun Terhubung (Zero Plaintext)</h3>"
-        "<table><thead><tr><th>Akun</th><th>Bursa</th><th>Fingerprint</th></tr></thead>"
-        f"<tbody>{acc_rows}</tbody></table></div>"
+        "<button type='button' id='btn-open-kill-modal' class='btn-danger'>"
+        f"{escape(strings.kill_switch_button)}</button></div></div>"
+        f"{stepper_html}"
+        f"<div class='card'><h3>{escape(strings.connected_accounts_title)} "
+        f"{_tooltip(strings.connected_accounts_tip)}</h3>"
+        f"<table><thead><tr><th>{th_acc}</th><th>{th_ex}</th><th>Fingerprint</th></tr></thead>"
+        f"<tbody>{acc_rows}</tbody></table></div>{modal_html}"
     )
     return _render_layout(
         title=strings.nav_dashboard,
         strings=strings,
+        current_path="/",
+        csp_nonce=csp_nonce,
         body_html=body,
         flash_html=flash,
     )
+
+
+def _auth_hint_text(scheme: AuthScheme, lang: str) -> str:
+    hints_id = {
+        AuthScheme.ED25519: "ED25519: Disarankan (kunci asimetris modern, cepat & aman).",
+        AuthScheme.HMAC_SHA256: "HMAC_SHA256: Standar klasik (gunakan API Key + Secret).",
+        AuthScheme.RSA: "RSA: Kunci privat PEM minimal 2048-bit.",
+        AuthScheme.CDP_JWT: "CDP_JWT: Bundle JSON Coinbase Developer Platform.",
+    }
+    hints_en = {
+        AuthScheme.ED25519: "ED25519: Recommended modern asymmetric key.",
+        AuthScheme.HMAC_SHA256: "HMAC_SHA256: Classic API Key + Secret pair.",
+        AuthScheme.RSA: "RSA: Unencrypted PEM private key >= 2048 bits.",
+        AuthScheme.CDP_JWT: "CDP_JWT: Coinbase Developer Platform JSON bundle.",
+    }
+    return hints_id[scheme] if lang == "id" else hints_en[scheme]
 
 
 def render_onboarding_page(
     *,
     strings: UIStrings,
     csrf_token: str,
+    csp_nonce: str,
     venues: tuple[VenueCapabilityProfile, ...],
     selected_exchange: str,
     public_ip: str,
@@ -151,6 +220,7 @@ def render_onboarding_page(
     flash_ok: bool = True,
 ) -> str:
     lang = escape(strings.lang)
+    is_id = strings.lang == "id"
     flash = (
         f"<div class='flash {'ok' if flash_ok else 'danger'}'>{escape(flash_msg)}</div>"
         if flash_msg
@@ -166,51 +236,81 @@ def render_onboarding_page(
         (v for v in venues if v.exchange_id == selected_exchange),
         venues[0],
     )
+    clean_ip = public_ip.split(" ", maxsplit=1)[0]
+    venues_json = json.dumps(
+        {
+            v.exchange_id: {
+                "display_name": v.display_name,
+                "checklist": list(v.onboarding_checklist),
+                "recommended_auth": v.recommended_auth_scheme.value,
+                "auth_hint": _auth_hint_text(v.recommended_auth_scheme, strings.lang),
+                "requires_passphrase": v.requires_passphrase,
+            }
+            for v in venues
+        }
+    ).replace("</", "<\\/")
+
     checklist_items = "".join(
         f"<li>{escape(item)}</li>" for item in active_venue.onboarding_checklist
     )
-    passphrase_field = (
-        "<label>Passphrase API (Wajib untuk OKX)</label>"
-        "<input type='password' name='passphrase' autocomplete='off'>"
-        if active_venue.requires_passphrase
-        else ""
-    )
+    title = "Hubungkan Bursa (3 Langkah Aman)" if is_id else "Connect Exchange (3 Safe Steps)"
+    ip_lbl = "IPv4 Publik Laptop Saat Ini:" if is_id else "Current Laptop Public IPv4:"
+    lbl_ex = "1. Pilih Bursa" if is_id else "1. Select Exchange"
+    lbl_acc = "2. Nama Akun Lokal" if is_id else "2. Local Account Name"
+    lbl_auth = "3. Skema Kunci" if is_id else "3. Key Auth Type"
+    lbl_sec = "API Secret / Private Key"
+    lbl_pass = "Passphrase API (Wajib untuk OKX)" if is_id else "API Passphrase (Required for OKX)"
+    btn_save = "Validasi & Simpan Terenkripsi" if is_id else "Validate & Save Encrypted"
+    btn_exp = "Coba Dulu Tanpa API Key (Mode Jelajah)" if is_id else "Try Without API Key (Explore)"
+    pass_display = "block" if active_venue.requires_passphrase else "none"
 
     body = (
-        "<div class='card'><h2>Wizard Koneksi Bursa (3 Langkah Aman)</h2>"
-        f"<p>IPv4 Publik Laptop Saat Ini: <code class='badge info'>{escape(public_ip)}</code> "
-        "(masukkan ke IP Whitelist API key bursa Anda).</p>"
-        f"<h4>Checklist {escape(active_venue.display_name)}:</h4><ul>{checklist_items}</ul>"
-        f"<form method='post' action='/onboarding/validate?lang={lang}'>"
+        f"<script id='dtc-venues-json' type='application/json'>{venues_json}</script>"
+        f"<div class='card'><h2>{title}</h2>"
+        f"<p>{ip_lbl} <code id='dtc-public-ip' data-ip='{escape(clean_ip)}' "
+        f"class='badge info'>{escape(public_ip)}</code> "
+        f"<button type='button' id='btn-copy-ip' class='btn-sm btn-ghost' "
+        f"data-copied='{escape(strings.copied_label)}'>{escape(strings.copy_ip_btn)}</button></p>"
+        f"<h4>Checklist <span id='onboarding-guide-title'>{escape(active_venue.display_name)}"
+        f"</span>:</h4><ul id='onboarding-checklist'>{checklist_items}</ul>"
+        f"<form method='post' action='/onboarding/validate?lang={lang}' data-ajax='true'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
-        "<label>1. Pilih Bursa</label>"
-        f"<select name='exchange_id'>{options}</select>"
-        "<label>2. Nama Akun Lokal</label>"
+        f"<label>{lbl_ex}</label>"
+        f"<select id='onboarding-exchange-select' name='exchange_id'>{options}</select>"
+        f"<label>{lbl_acc}</label>"
         "<input type='text' name='account_id' value='laptop_main' required>"
-        "<label>3. Skema Kunci</label>"
-        "<select name='auth_scheme'>"
+        f"<label>{lbl_auth}</label>"
+        "<select id='onboarding-auth-select' name='auth_scheme'>"
         "<option value='HMAC_SHA256'>HMAC_SHA256</option>"
         "<option value='ED25519'>ED25519</option>"
         "<option value='RSA'>RSA</option>"
         "<option value='CDP_JWT'>CDP_JWT</option></select>"
+        f"<p id='onboarding-auth-hint' style='font-size:13px;color:#93c5fd;margin-top:-6px'></p>"
         "<label>API Key</label><input type='password' name='api_key' required autocomplete='off'>"
-        "<label>API Secret / Private Key</label>"
+        f"<label>{lbl_sec}</label>"
         "<textarea name='api_secret' rows='3' required></textarea>"
-        f"{passphrase_field}"
-        "<label><input type='checkbox' name='can_read' value='1' checked> Read aktif</label> "
-        "<label><input type='checkbox' name='can_trade_futures' value='1' checked> "
-        "Futures Trade aktif</label> "
-        "<label><input type='checkbox' name='can_withdraw' value='1'> Withdraw aktif</label> "
-        "<label><input type='checkbox' name='ip_restricted' value='1' checked> "
-        "IP Whitelist aktif</label><br><br>"
-        "<button type='submit' class='btn-ok'>Validasi & Simpan Terenkripsi</button></form>"
+        f"<div id='onboarding-passphrase-wrap' style='display:{pass_display}'>"
+        f"<label>{lbl_pass}</label>"
+        "<input type='password' name='passphrase' autocomplete='off'></div>"
+        "<label class='check-row'><input type='checkbox' name='can_read' value='1' checked> "
+        f"{'Izin Read aktif' if is_id else 'Read permission enabled'}</label>"
+        "<label class='check-row'>"
+        "<input type='checkbox' name='can_trade_futures' value='1' checked> "
+        f"{'Izin Futures Trade aktif' if is_id else 'Futures Trade enabled'}</label>"
+        "<label class='check-row'><input type='checkbox' name='can_withdraw' value='1'> "
+        f"{'Izin Withdraw aktif (dilarang)' if is_id else 'Withdraw enabled (forbidden)'}</label>"
+        "<label class='check-row'><input type='checkbox' name='ip_restricted' value='1' checked> "
+        f"{'IP Whitelist aktif' if is_id else 'IP Whitelist enabled'}</label><br>"
+        f"<button type='submit' class='btn-ok'>{btn_save}</button></form>"
         f"<hr><form method='post' action='/actions/explore-mode?lang={lang}'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
-        "<button type='submit'>Coba Dulu Tanpa API Key (Mode Jelajah)</button></form></div>"
+        f"<button type='submit'>{btn_exp}</button></form></div>"
     )
     return _render_layout(
         title=strings.nav_onboarding,
         strings=strings,
+        current_path="/onboarding",
+        csp_nonce=csp_nonce,
         body_html=body,
         flash_html=flash,
     )
@@ -220,51 +320,84 @@ def render_risk_page(
     *,
     strings: UIStrings,
     csrf_token: str,
+    csp_nonce: str,
     presets: tuple[RiskPresetSpec, ...],
     preview: RiskPreviewResult,
     flash_msg: str = "",
     flash_ok: bool = True,
 ) -> str:
     lang = escape(strings.lang)
+    is_id = strings.lang == "id"
     flash = (
         f"<div class='flash {'ok' if flash_ok else 'danger'}'>{escape(flash_msg)}</div>"
         if flash_msg
         else ""
     )
-    preset_cards = "".join(
-        "<div class='card'><h4>"
-        f"{escape(p.label_id if strings.lang == 'id' else p.label_en)}</h4>"
-        f"<p>{escape(p.description_id if strings.lang == 'id' else p.description_en)}</p>"
-        "</div>"
-        for p in presets
-    )
-    summary_txt = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
+    active_lbl = "Aktif" if is_id else "Active"
+    preset_cards = ""
+    for p in presets:
+        pct_num = (p.risk_per_trade_pct * Decimal(100)).normalize()
+        selected = (
+            " selected"
+            if p.risk_per_trade_pct == preview.risk_per_trade_pct
+            and p.max_leverage == preview.max_leverage
+            else ""
+        )
+        lbl = p.label_id if is_id else p.label_en
+        desc = p.description_id if is_id else p.description_en
+        preset_cards += (
+            f"<div class='preset-card{selected}' data-pct='{pct_num}' data-lev='{p.max_leverage}'>"
+            f"<span class='preset-badge'>{active_lbl}</span>"
+            f"<h4 style='margin:0 0 6px'>{escape(lbl)}</h4><p style='margin:0'>{escape(desc)}</p>"
+            "</div>"
+        )
+
+    summary_txt = preview.human_summary_id if is_id else preview.human_summary_en
     warn_cls = "ok" if preview.warning_level.value == "SAFE" else "warn"
     eq_val = escape(str(preview.equity_usdt))
-    rp_val = escape(str(preview.risk_per_trade_pct))
+    pct_val = escape(str(preview.risk_pct_display))
     lev_val = escape(str(preview.max_leverage))
+    high_disp = "flex" if preview.max_leverage > Decimal(5) else "none"
+
+    heading = "Kalkulator Risiko Nyata (USDT & Rupiah)" if is_id else "Risk Calculator (USDT & IDR)"
+    lbl_eq = "Modal Sesi (USDT)" if is_id else "Session Equity (USDT)"
+    lbl_rp = "Risiko per Trade (%)" if is_id else "Risk per Trade (%)"
+    lbl_lev = "Batas Leverage Maksimum (1 - 10x)" if is_id else "Max Leverage Cap (1 - 10x)"
+    lbl_conf = (
+        "Saya sadar risiko jika memilih leverage di atas 5x"
+        if is_id
+        else "I understand the risks of leverage above 5x"
+    )
+    btn_txt = "Hitung & Terapkan Risiko" if is_id else "Calculate & Apply Risk"
 
     body = (
-        f"<div class='grid'>{preset_cards}</div>"
-        "<div class='card'><h3>Kalkulator Risiko Nyata (USDT & Rupiah)</h3>"
-        f"<div class='flash {warn_cls}'>{escape(summary_txt)} "
-        f"(Leverage Maks: {preview.max_leverage}x | Eksposur Maks: ${preview.max_notional_usdt})"
-        "</div>"
-        f"<form method='post' action='/risk/preview?lang={lang}'>"
+        f"<div class='preset-grid'>{preset_cards}</div>"
+        f"<div class='card'><h3>{heading}</h3>"
+        f"<div id='risk-preview-banner' class='flash {warn_cls}'>{escape(summary_txt)}</div>"
+        f"<form method='post' action='/risk/preview?lang={lang}' data-ajax='true'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
-        "<label>Modal Sesi (USDT)</label>"
-        f"<input type='text' name='equity_usdt' value='{eq_val}' required>"
-        "<label>Risiko per Trade (fraksi, mis. 0.005 = 0.5%)</label>"
-        f"<input type='text' name='risk_pct' value='{rp_val}' required>"
-        "<label>Batas Leverage Maksimum (1 - 10)</label>"
-        f"<input type='text' name='max_leverage' value='{lev_val}' required>"
-        "<label><input type='checkbox' name='confirm_high_leverage' value='1'> "
-        "Saya sadar risiko jika memilih leverage &gt; 5x</label><br><br>"
-        "<button type='submit'>Hitung & Terapkan Risiko</button></form></div>"
+        f"<label>{lbl_eq}</label>"
+        f"<input id='risk-equity-input' type='text' name='equity_usdt' value='{eq_val}' required>"
+        f"<label>{lbl_rp}</label>"
+        f"<input id='risk-pct-input' type='text' name='risk_pct_display' value='{pct_val}' required>"
+        "<div class='quick-row'>"
+        "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='0.25'>0.25%</button>"
+        "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='0.5'>0.5%</button>"
+        "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='1'>1%</button>"
+        "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='2'>2%</button>"
+        "</div>"
+        f"<label>{lbl_lev}</label>"
+        f"<input id='risk-lev-input' type='text' name='max_leverage' value='{lev_val}' required>"
+        f"<label id='risk-high-lev-wrap' class='check-row' style='display:{high_disp}'>"
+        "<input type='checkbox' name='confirm_high_leverage' value='1'> "
+        f"<span>{lbl_conf}</span></label><br>"
+        f"<button type='submit' class='btn-ok'>{btn_txt}</button></form></div>"
     )
     return _render_layout(
         title=strings.nav_risk,
         strings=strings,
+        current_path="/risk",
+        csp_nonce=csp_nonce,
         body_html=body,
         flash_html=flash,
     )
@@ -273,8 +406,15 @@ def render_risk_page(
 def render_fees_page(
     *,
     strings: UIStrings,
+    csp_nonce: str,
     comparisons: tuple[VenueFeeComparison, ...],
 ) -> str:
+    is_id = strings.lang == "id"
+    bps_tip = (
+        "100 bps = 1%. Jadi 4.00 bps = 0.04% (sekitar Rp400 per transaksi Rp1.000.000)."
+        if is_id
+        else "100 bps = 1%. So 4.00 bps = 0.04% (~$0.40 per $1,000 traded)."
+    )
     rows = "".join(
         f"<tr><td>{escape(c.display_name)}</td>"
         f"<td>{'CEX' if c.is_cex else 'Benchmark'}</td>"
@@ -284,33 +424,70 @@ def render_fees_page(
         f"<td>{c.funding_interval_hours}h</td></tr>"
         for c in comparisons
     )
+    heading = (
+        "Perbandingan Biaya Maker-First Antar Platform"
+        if is_id
+        else "Maker-First Platform Fee Comparison"
+    )
+    note = (
+        "Order limit (postOnly) memangkas biaya hingga 60-70% dibanding Market order. "
+        "Diskon Bybit MNT tidak berlaku untuk API bot."
+        if is_id
+        else "Resting postOnly orders cut costs 60-70% vs Taker orders. "
+        "Bybit MNT discounts do not apply to API orders."
+    )
+    th_t = "Tipe" if is_id else "Type"
+    th_rt = f"Total Round-Trip {_tooltip(bps_tip)}"
     body = (
-        "<div class='card'><h2>Perbandingan Biaya Maker-First Antar Platform</h2>"
-        "<p>Order <code>postOnly</code> memangkas biaya round-trip hingga 60–70% dibanding Taker. "
-        "Diskon Bybit MNT tidak berlaku untuk API bot.</p>"
-        "<table><thead><tr><th>Platform</th><th>Tipe</th><th>Entry</th><th>Exit</th>"
-        "<th>Round-Trip</th><th>Funding</th></tr></thead>"
+        f"<div class='card'><h2>{heading}</h2><p>{note}</p>"
+        f"<table><thead><tr><th>Platform</th><th>{th_t}</th><th>Entry</th><th>Exit</th>"
+        f"<th>{th_rt}</th><th>Funding</th></tr></thead>"
         f"<tbody>{rows}</tbody></table></div>"
     )
-    return _render_layout(title=strings.nav_fees, strings=strings, body_html=body)
+    return _render_layout(
+        title=strings.nav_fees,
+        strings=strings,
+        current_path="/fees",
+        csp_nonce=csp_nonce,
+        body_html=body,
+    )
 
 
 def render_explore_page(
     *,
     strings: UIStrings,
+    csp_nonce: str,
     venues: tuple[VenueCapabilityProfile, ...],
 ) -> str:
+    is_id = strings.lang == "id"
+    dev_lbl = "Detail Teknis (Untuk Developer)" if is_id else "Technical Details (For Developers)"
     cards = "".join(
-        f"<div class='card'><h4>{escape(v.display_name)}</h4>"
-        f"<p>Cluster: <code>{escape(v.region_cluster)}</code> | "
+        f"<div class='card'><h4 style='margin-top:0'>{escape(v.display_name)}</h4>"
+        f"<p>{'Mode wajib' if is_id else 'Required'}: <code>One-Way Mode</code> | "
         f"Auth: <code>{escape(v.recommended_auth_scheme.value)}</code></p>"
-        f"<ul>{''.join(f'<li>{escape(n)}</li>' for n in v.api_quirk_notes)}</ul></div>"
+        f"<ul style='margin-bottom:12px'>"
+        f"{''.join(f'<li>{escape(c)}</li>' for c in v.onboarding_checklist[:2])}</ul>"
+        f"<details class='dev-details'><summary>{dev_lbl}</summary>"
+        f"<p>Cluster: <code>{escape(v.region_cluster)}</code></p>"
+        f"<ul>{''.join(f'<li>{escape(n)}</li>' for n in v.api_quirk_notes)}</ul>"
+        "</details></div>"
         for v in venues
     )
+    heading = "Mode Jelajah (Tanpa API Key)" if is_id else "Explore Mode (No API Key Required)"
+    desc = (
+        "Pelajari aturan masing-masing bursa dan uji kalkulator risiko/backtest "
+        "tanpa memasukkan API key apa pun."
+        if is_id
+        else "Inspect supported exchanges and test risk/backtest tools without any API key."
+    )
     body = (
-        "<div class='card'><h2>Mode Jelajah (Tanpa API Key)</h2>"
-        "<p>Anda dapat mengecek kompatibilitas 5 bursa 2026, menguji kalkulator risiko, dan "
-        "memvalidasi strategi di Walk-Forward Lab tanpa memasukkan API key apa pun.</p></div>"
+        f"<div class='card'><h2>{heading}</h2><p>{desc}</p></div>"
         f"<div class='grid'>{cards}</div>"
     )
-    return _render_layout(title=strings.nav_explore, strings=strings, body_html=body)
+    return _render_layout(
+        title=strings.nav_explore,
+        strings=strings,
+        current_path="/explore",
+        csp_nonce=csp_nonce,
+        body_html=body,
+    )
