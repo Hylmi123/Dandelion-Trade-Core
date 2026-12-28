@@ -15,7 +15,7 @@
 * **Exact `Decimal` Boundaries:** Prices, quantities, tick/step rounding, fees, funding cashflows, slippage, and audit ledgers use exact `Decimal` precision (stored losslessly as `TEXT` in SQLite and `NUMERIC` in PostgreSQL/TimescaleDB).
 * **Multi-Account Liquidity Guardrails:** Aggregate order volume across accounts in a signal wave is hard-capped at **5%** of in-band (`0.5%` spread) orderbook liquidity, with conservative exit-side depth checks, batch splitting, **50–300 ms** seeded jitter, and mid-wave orderbook re-quoting.
 * **Zero-Trust Credential Security:** Exchange credentials use **AES-256-GCM Envelope Encryption** with AAD binding (`account_id`/`exchange_id`/`key_version`), Scrypt passphrase-derived local KEK support, zero-withdraw/no-transfer enforcement, and mandatory IP whitelisting.
-* **Local-First (Model A):** Designed to run lightly on an ordinary laptop without Docker or external databases using **SQLite (`WAL`)** + cross-platform single-instance locking, while preserving full PostgreSQL/TimescaleDB compatibility for future 24/7 server deployments.
+* **Local-First (Model A):** Designed to run lightly on an ordinary laptop without Docker or external databases using **SQLite (`WAL`)**, cross-platform single-instance locking, and one-click launchers, while preserving full PostgreSQL/TimescaleDB compatibility for future 24/7 server deployments.
 
 ---
 
@@ -35,26 +35,25 @@
 
 ```text
 dandelion-trade-core/
+├── .devcontainer/devcontainer.json
 ├── .github/
 │   ├── dependabot.yml
+│   ├── pull_request_template.md
 │   ├── agents/quant-architect.agent.md
 │   └── workflows/ci.yml
 ├── src/
-│   ├── web/                      # Lightweight Local Web UI (127.0.0.1, zero Node.js)
-│   │   ├── session_security.py   # Host DNS-rebinding & CSRF session guards
-│   │   ├── risk_presets.py       # USDT/IDR risk calculator & bilingual ID/EN labels
-│   │   ├── templates.py          # XSS-safe HTML views
-│   │   ├── local_app.py          # FastAPI Local Web UI routes
-│   │   └── launcher.py           # Single-instance local launcher & KDF auto-unlock
-│   ├── pipeline.py               # End-to-end deterministic paper pipeline
-│   ├── models/schemas.py         # Strict UTC-aware Pydantic v2 contracts
+│   ├── version.py                    # Single source of truth for package version
+│   ├── pipeline.py                   # End-to-end deterministic paper pipeline
+│   ├── models/schemas.py             # Strict UTC-aware Pydantic v2 contracts
 │   ├── indicators/talib_wrapper.py
 │   ├── engine/scoring_engine.py
 │   ├── risk/position_sizer.py
-│   ├── fees/fee_registry.py      # Multi-venue fee, discount & funding schedules
+│   ├── fees/fee_registry.py          # Multi-venue fee, discount & funding schedules
 │   ├── adapters/
-│   │   ├── ccxt_futures.py       # Async linear perpetual futures adapter
-│   │   └── venue_drivers.py      # 5-exchange 2026 capability matrix & clock sync
+│   │   ├── futures_models.py         # Adapter configs, Decimal InstrumentMetadata & DTOs
+│   │   ├── futures_parsers.py        # Market isolation, OHLCV & L2 validation helpers
+│   │   ├── ccxt_futures.py           # Async linear perpetual futures adapter
+│   │   └── venue_drivers.py          # 5-exchange 2026 capability matrix & clock sync
 │   ├── execution/
 │   │   ├── paper_executor.py
 │   │   ├── allocation_models.py
@@ -63,36 +62,56 @@ dandelion-trade-core/
 │   │   ├── live_models.py
 │   │   ├── circuit_breaker.py
 │   │   ├── reconciliation.py
+│   │   ├── live_helpers.py
 │   │   ├── live_executor.py
-│   │   └── exit_manager.py       # Adaptive momentum, chandelier/climax & funding-bleed exits
+│   │   └── exit_manager.py           # Adaptive momentum, chandelier/climax & funding-bleed exits
 │   ├── security/
-│   │   ├── vault.py              # AES-256-GCM envelope encryption & audit trail
-│   │   └── key_formats.py        # Scrypt passphrase KEK, Ed25519/RSA/CDP JWT & expiry alerts
+│   │   ├── vault_models.py           # Envelope records, LocalEnvKeyProvider & secret scrubbing
+│   │   ├── vault_policies.py         # Zero-withdraw, IP whitelist & staleness policies
+│   │   ├── vault.py                  # AES-256-GCM CredentialVault
+│   │   └── key_formats.py            # Scrypt passphrase KEK, Ed25519/RSA/CDP JWT & expiry alerts
 │   ├── storage/
-│   │   ├── schema.sql            # Append-only TimescaleDB/PostgreSQL DDL
-│   │   ├── repositories.py       # AuditStorageProtocol & InMemoryAuditStorage
-│   │   └── sqlite_store.py       # Zero-Docker WAL SQLite store & crash-restart recovery
-│   ├── api/control_plane.py      # RBAC FastAPI control plane (/healthz, /readyz, /metrics)
-│   ├── api/asgi.py               # Module-level FastAPI ASGI entrypoint
-│   ├── notifications/            # Zero-dep Telegram alerts & 2-step kill-switch
-│   ├── observability/            # Structured JSON logging & Prometheus metrics
-│   ├── regime/mtf_regime.py      # Causal MTF regime classifier (KER/TSMOM/hysteresis)
-│   ├── microstructure/footprint.py # O(1) incremental footprint, VPIN & dollar bars
-│   │   └── cross_venue_flow.py   # Cross-venue CVD, quarter-hour 4-12h & liq burst monitor
-│   ├── fundamentals/             # Point-in-time crypto flows, macro calendar & FGI matrix
-│   ├── intelligence/             # ORCA correlation, GARCH-t BOCPD, Hedge & Ridge meta-labeler
+│   │   ├── schema.sql                # Append-only TimescaleDB/PostgreSQL DDL
+│   │   ├── repositories.py           # AuditStorageProtocol & InMemoryAuditStorage
+│   │   ├── sqlite_store.py           # Zero-Docker WAL SQLite store & crash-restart recovery
+│   │   └── migrations.py             # Backup-first SQLite v1 -> v2 schema migrations
+│   ├── api/
+│   │   ├── control_plane.py          # RBAC FastAPI control plane (/healthz, /readyz, /metrics)
+│   │   └── asgi.py                   # Fail-closed module-level ASGI entrypoint
+│   ├── observability/                # Structured JSON logging & Prometheus metrics
+│   ├── notifications/telegram_bot.py # Zero-dep Telegram alerts & 2-step kill-switch
+│   ├── regime/mtf_regime.py          # Causal MTF regime classifier (KER/TSMOM/hysteresis)
+│   ├── microstructure/
+│   │   ├── footprint.py              # O(1) incremental footprint, VPIN & dollar bars
+│   │   └── cross_venue_flow.py       # Cross-venue CVD, quarter-hour 4-12h & liq burst monitor
+│   ├── fundamentals/                 # Point-in-time crypto flows, macro calendar & FGI matrix
+│   ├── intelligence/                 # ORCA correlation, GARCH-t BOCPD, Hedge & Ridge meta-labeler
 │   ├── scanner/universe_scanner.py
 │   ├── runtime/
-│   │   └── laptop_guard.py       # Keep-Awake, battery <15% guard & safe-close check
-│   │   ├── orchestrator.py       # 3-speed Hot/Warm/Cold orchestrator & WS watchdog
-│   │   └── single_instance.py    # Cross-platform OS file lock & port check
-│   └── backtest/                 # SimulatedPerpExchange, DSR/Cost-Stress/Placebo & WFO
-├── tests/                        # Deterministic offline pytest suite (>=80% branch coverage)
+│   │   ├── orchestrator.py           # 3-speed Hot/Warm/Cold orchestrator & WS watchdog
+│   │   ├── single_instance.py        # Cross-platform OS file lock & port check
+│   │   └── laptop_guard.py           # Keep-Awake, battery <15% guard & safe-close check
+│   ├── web/
+│   │   ├── session_security.py       # Loopback Host DNS-rebinding & CSRF guards
+│   │   ├── risk_presets.py           # USDT/IDR risk calculator & bilingual ID/EN labels
+│   │   ├── templates.py              # XSS-safe HTML views
+│   │   ├── backtest_views.py         # /backtest Lab view & Smart Venue Hint
+│   │   ├── local_app.py              # Lightweight Local Web UI (zero Node.js)
+│   │   └── launcher.py               # Single-instance launcher & Scrypt KDF auto-unlock
+│   └── backtest/                     # BacktestBar, SimulatedPerpExchange, DSR/WFO, CSV/JSON & baseline runner
+├── tests/                            # 100% offline mocked pytest suite (>=80% branch coverage)
+├── Start-Dandelion.bat               # One-click Windows Local Web UI launcher
+├── Start-Dandelion.command           # One-click macOS Local Web UI launcher
 ├── Dockerfile
+├── docker-compose.yml                # Optional Model B TimescaleDB container stack
 ├── MANUAL.md
+├── THREAT_MODEL.md
 ├── SECURITY.md
+├── CHANGELOG.md
+├── CONTRIBUTING.md
 ├── DISCLAIMER.md
 ├── LICENSE
+├── NOTICE
 ├── pyproject.toml
 └── uv.lock
 ```
@@ -102,49 +121,44 @@ dandelion-trade-core/
 ## Roadmap to `v2.0.0` (Model A — Laptop-First)
 
 * **`v1.0.0` (Released):** Core engine, live execution stack, zero-trust vault, control plane API, observability, MTF regime, footprint/VPIN, crypto flows/macro sentiment, ORCA/BOCPD/meta-labeler, scanner, Hot/Warm/Cold orchestrator, and scientific walk-forward lab.
-* **`v1.1.0` — Period 1 (Completed):** Zero-Docker WAL SQLite audit & crash-recovery store, cross-platform single-instance OS lock, 5-exchange 2026 capability matrix, RTT clock-offset sync, human-friendly error translator, Scrypt passphrase-derived KEK provider, Ed25519/RSA/CDP JWT key validators, and OKX/Bybit expiry alerts.
-* **`v1.3.0` — Period 2 (Completed):** Lightweight Local Web UI (`127.0.0.1`, zero Node.js, Host/CSRF/CSP hardened), no-API-key Explore mode, 3-step exchange onboarding wizard, Auto-IP detector, USDT/IDR risk calculator with high-leverage confirmation, fee comparison table, Safe-to-Close-Laptop indicator, bilingual `ID/EN` interface, and single-instance launcher.
-* **`v1.6.0` — Period 3 (Completed):** Laptop Safety Shield (`Keep-Awake`, battery `<15%` guard, safe-close reconciliation), cross-venue order flow (`CVD`, Quarter-Hour `4–12h` imbalance, sanitized liquidation bursts), zero-dependency Telegram alerts & 2-step kill-switch, module-level ASGI entrypoint (`src/api/asgi.py`), formal `THREAT_MODEL.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docker-compose.yml`, `.devcontainer`, and GitHub Wiki.
-* **`v2.0.0` — Period 4:** Visual Backtest & Ablation UI, Smart Venue Hint, 14-day `SHADOW_DRY_RUN` validation, and one-click Windows/macOS launchers. *(Model B cloud micro-worker planned post-`v2.0`.)*
+* **`v1.1.0` — Period 1 (Completed):** Zero-Docker WAL SQLite store, cross-platform single-instance lock, 5-exchange 2026 capability matrix, clock-offset sync, Scrypt passphrase KEK, Ed25519/RSA/CDP JWT key validators, and expiry alerts.
+* **`v1.3.0` — Period 2 (Completed):** Lightweight Local Web UI (`127.0.0.1`, zero Node.js), Explore Mode without API keys, 3-step exchange onboarding, Auto-IP detector, USDT/IDR risk calculator, fee comparison, and single-instance launcher.
+* **`v1.6.0` — Period 3 (Completed):** Laptop Safety Shield (`Keep-Awake`, battery `<15%`, safe-close reconciliation), cross-venue order flow (`CVD`, Quarter-Hour `4–12h`, sanitized liquidation bursts), Telegram alerts & 2-step kill-switch, ASGI entrypoint, `THREAT_MODEL.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docker-compose.yml`, `.devcontainer`, and GitHub Wiki.
+* **`v2.0.0-rc.1` — Period 4 (Active Release Candidate):** Single version source, pinned Ruff ruleset, `<400 LOC` modular refactors (`ccxt_futures`, `vault`, `live_executor`), historical CSV/JSON loader, E2E baseline Walk-Forward runner, SQLite `v1 -> v2` safe migration, Web UI `/backtest` Lab + Smart Venue Hint, and one-click Windows/macOS launchers.
+* **`v2.0.0` (GA Target):** Final graduation after 14–30 days of historical walk-forward & `SHADOW_DRY_RUN` stability verification. *(Model B 24/7 cloud micro-worker planned post-`v2.0`.)*
 
 ---
 
-## Setup & Verification
+## Setup & Quick Start
 
-### Recommended (Reproducible via `uv.lock`)
+### One-Click Local Web UI (Recommended for Laptop Users)
+* **Windows:** Double-click `Start-Dandelion.bat`
+* **macOS:** Double-click `Start-Dandelion.command` *(run `chmod +x Start-Dandelion.command` once if prompted)*
+* **Terminal (`uv`):**
+  ```bash
+  uv sync --locked --extra dev
+  uv run python -m src.web.launcher
+  ```
+
+### Verification (100% Offline & Deterministic)
 ```bash
-git clone https://github.com/Hylmi123/Dandelion-Trade-Core.git
-cd Dandelion-Trade-Core
-
-uv sync --locked --extra dev
 uv run ruff check src tests
 uv run mypy src
 uv run pytest -v --cov=src --cov-report=term-missing --cov-fail-under=80
 ```
 
-### Alternative (`pip`)
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
-```
-
-### Docker
+### Optional Container Stack (Model B / TimescaleDB)
 ```bash
 docker build -t dandelion-trade-core:latest .
 docker run --rm dandelion-trade-core:latest
 ```
-### Launch Lightweight Local Web UI (Model A)
-```bash
-uv run python -m src.web.launcher
-```
-*(Opens `http://127.0.0.1:8765/?token=...` automatically in your default browser; set `DANDELION_MASTER_PASSPHRASE` optionally for persistent Scrypt-encrypted local credential storage.)*
 
+---
 
 ## Documentation, Security & License
 
-* **Operational Manual:** See [`MANUAL.md`](MANUAL.md) for deployment, API key setup, and emergency runbooks.
-* **Security Policy:** See [`SECURITY.md`](SECURITY.md) for credential rules and vulnerability reporting.
-* **Risk Disclaimer:** See [`DISCLAIMER.md`](DISCLAIMER.md) — non-discretionary software tool; not investment advice.
-* **License:** Apache License 2.0 ([`LICENSE`](LICENSE)).
+* **Operational Manual:** [`MANUAL.md`](MANUAL.md)
+* **Threat Model & Security Policy:** [`THREAT_MODEL.md`](THREAT_MODEL.md) · [`SECURITY.md`](SECURITY.md)
+* **Contributing & Changelog:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+* **Risk Disclaimer:** [`DISCLAIMER.md`](DISCLAIMER.md) — non-discretionary software tool; not investment advice.
+* **License:** Apache License 2.0 ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE)).
