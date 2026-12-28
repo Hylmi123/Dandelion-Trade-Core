@@ -1,400 +1,67 @@
-from __future__ import annotations
-
 import asyncio
 import importlib
 import logging
-import math
 import random
-import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
-from decimal import (
-    ROUND_CEILING,
-    ROUND_DOWN,
-    ROUND_FLOOR,
-    ROUND_HALF_EVEN,
-    Decimal,
-    InvalidOperation,
-)
-from enum import IntEnum
-from typing import Literal, Protocol, Self, cast
+from datetime import datetime
+from decimal import Decimal
+from typing import Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from src.models.schemas import (
-    Candle,
-    MarketType,
-    OrderbookLevel,
-    OrderbookSnapshot,
+from src.adapters.futures_models import (
+    CCXTFuturesClientProtocol,
+    CCXTPrecisionMode,
+    ClockFn,
+    DataIntegrityError,
+    ExchangeFatalError,
+    ExchangeRetryableError,
+    FundingRateInfo,
+    FuturesAdapterConfig,
+    FuturesAdapterError,
+    FuturesMarketState,
+    InstrumentMetadata,
+    MarketIsolationError,
+    MarkPriceInfo,
+    PriceRoundingMode,
+    SleepFn,
+    ValidatedOrderbook,
 )
+from src.adapters.futures_parsers import (
+    aggregate_orderbook_side_levels,
+    classify_exchange_exception,
+    ensure_utc,
+    ms_to_utc,
+    parse_instrument_metadata,
+    parse_timeframe_duration,
+    to_decimal,
+    to_int_ms,
+    to_optional_decimal,
+    utc_now,
+    validate_symbol_format,
+)
+from src.models.schemas import Candle, OrderbookLevel, OrderbookSnapshot
+
+__all__ = [
+    "CCXTFuturesAdapter",
+    "CCXTFuturesClientProtocol",
+    "CCXTPrecisionMode",
+    "ClockFn",
+    "DataIntegrityError",
+    "ExchangeFatalError",
+    "ExchangeRetryableError",
+    "FundingRateInfo",
+    "FuturesAdapterConfig",
+    "FuturesAdapterError",
+    "FuturesMarketState",
+    "InstrumentMetadata",
+    "MarkPriceInfo",
+    "MarketIsolationError",
+    "PriceRoundingMode",
+    "SleepFn",
+    "ValidatedOrderbook",
+    "create_ccxt_futures_client",
+]
 
 logger = logging.getLogger(__name__)
-
-ClockFn = Callable[[], datetime]
-SleepFn = Callable[[float], Awaitable[None]]
-PriceRoundingMode = Literal["down", "up", "nearest"]
-
-_TIMEFRAME_PATTERN = re.compile(r"^([1-9]\d*)([mhdwM])$")
-_DECIMAL_ZERO = Decimal(0)
-_DECIMAL_ONE = Decimal(1)
-
-_RETRYABLE_ERROR_NAMES = frozenset(
-    {
-        "NetworkError",
-        "RequestTimeout",
-        "ExchangeNotAvailable",
-        "RateLimitExceeded",
-        "DDoSProtection",
-        "OnMaintenance",
-    }
-)
-_FATAL_ERROR_NAMES = frozenset(
-    {
-        "AuthenticationError",
-        "PermissionDenied",
-        "AccountSuspended",
-        "BadSymbol",
-        "BadRequest",
-        "InvalidOrder",
-        "InsufficientFunds",
-        "NotSupported",
-    }
-)
-
-
-class CCXTPrecisionMode(IntEnum):
-    """CCXT precisionMode enum values mirrored for strict typing."""
-
-    DECIMAL_PLACES = 2
-    SIGNIFICANT_DIGITS = 3
-    TICK_SIZE = 4
-
-
-class FuturesAdapterError(Exception):
-    """Base exception for all CEX perpetual futures adapter failures."""
-
-
-class MarketIsolationError(FuturesAdapterError):
-    """Raised when a market/symbol violates CEX linear perpetual futures isolation."""
-
-
-class DataIntegrityError(FuturesAdapterError):
-    """Raised when market data fails validation (staleness, ordering, OHLC, NaN)."""
-
-
-class ExchangeRetryableError(FuturesAdapterError):
-    """Raised for transient exchange/network/rate-limit errors after retries."""
-
-
-class ExchangeFatalError(FuturesAdapterError):
-    """Raised for non-retryable exchange API errors."""
-
-
-class CCXTFuturesClientProtocol(Protocol):
-    """Minimal async interface required from a ccxt.async_support exchange client."""
-
-    precisionMode: int
-
-    async def load_markets(self, reload: bool = False) -> Mapping[str, Mapping[str, object]]: ...
-
-    async def fetch_ohlcv(
-        self,
-        symbol: str,
-        timeframe: str = "1m",
-        since: int | None = None,
-        limit: int | None = None,
-    ) -> Sequence[Sequence[object]]: ...
-
-    async def fetch_order_book(
-        self,
-        symbol: str,
-        limit: int | None = None,
-    ) -> Mapping[str, object]: ...
-
-    async def fetch_funding_rate(self, symbol: str) -> Mapping[str, object]: ...
-
-    async def fetch_mark_price(self, symbol: str) -> Mapping[str, object]: ...
-
-    async def close(self) -> None: ...
-
-
-class FuturesAdapterConfig(BaseModel):
-    """Validated runtime configuration for CCXTFuturesAdapter."""
-
-    model_config = ConfigDict(frozen=True)
-
-    exchange_id: str = Field(..., min_length=2)
-    allowed_settle_currencies: tuple[str, ...] = Field(default=("USDT",), min_length=1)
-    max_orderbook_age_ms: int = Field(default=5_000, gt=0)
-    max_future_skew_ms: int = Field(default=2_000, ge=0)
-    require_exchange_timestamp: bool = Field(default=True)
-    orderbook_qty_is_contracts: bool = Field(default=False)
-    max_spread_pct: Decimal | None = Field(default=Decimal("0.02"), gt=_DECIMAL_ZERO)
-    max_retries: int = Field(default=3, ge=0, le=10)
-    base_backoff_ms: int = Field(default=200, gt=0)
-    max_backoff_ms: int = Field(default=5_000, gt=0)
-
-    @model_validator(mode="after")
-    def _validate_bounds(self) -> FuturesAdapterConfig:
-        if self.max_backoff_ms < self.base_backoff_ms:
-            raise ValueError("max_backoff_ms must be >= base_backoff_ms.")
-        normalized = tuple(c.upper().strip() for c in self.allowed_settle_currencies if c.strip())
-        if len(normalized) == 0:
-            raise ValueError("allowed_settle_currencies must contain at least one valid currency.")
-        return self
-
-
-class InstrumentMetadata(BaseModel):
-    """Exact Decimal instrument specification for a linear CEX perpetual futures contract."""
-
-    model_config = ConfigDict(frozen=True)
-
-    market_type: MarketType = MarketType.CEX_PERPETUAL_FUTURES
-    symbol: str = Field(..., min_length=3)
-    base: str = Field(..., min_length=1)
-    quote: str = Field(..., min_length=1)
-    settle: str = Field(..., min_length=1)
-    contract_size: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    quantity_step: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    price_tick: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    min_amount: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    max_amount: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    min_notional_usdt: Decimal | None = Field(default=None, ge=_DECIMAL_ZERO)
-    maker_fee: Decimal | None = Field(default=None)
-    taker_fee: Decimal | None = Field(default=None)
-    max_leverage: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    is_linear: Literal[True] = True
-    is_swap: Literal[True] = True
-
-    def round_quantity_floor(self, quantity: Decimal) -> Decimal:
-        """Floor quantity down to an exact multiple of quantity_step."""
-        if not quantity.is_finite() or quantity <= _DECIMAL_ZERO:
-            return _DECIMAL_ZERO
-        return _quantize_to_step(quantity, self.quantity_step, ROUND_DOWN)
-
-    def round_price_to_tick(
-        self,
-        price: Decimal,
-        *,
-        rounding: PriceRoundingMode = "nearest",
-    ) -> Decimal:
-        """Round price to an exact multiple of price_tick for any tick size."""
-        if not price.is_finite() or price <= _DECIMAL_ZERO:
-            raise ValueError(f"Price must be finite and > 0, got {price!r}.")
-        rounding_map = {
-            "down": ROUND_FLOOR,
-            "up": ROUND_CEILING,
-            "nearest": ROUND_HALF_EVEN,
-        }
-        rounded = _quantize_to_step(price, self.price_tick, rounding_map[rounding])
-        if rounded <= _DECIMAL_ZERO:
-            raise ValueError(
-                f"Rounded price ({rounded}) is non-positive for price={price}, tick={self.price_tick}."
-            )
-        return rounded
-
-    def normalize_orderbook_base_qty(
-        self,
-        raw_quantity: Decimal,
-        *,
-        qty_is_contracts: bool,
-    ) -> Decimal:
-        """Convert exchange orderbook level size into base-asset quantity."""
-        if not raw_quantity.is_finite() or raw_quantity <= _DECIMAL_ZERO:
-            raise DataIntegrityError(f"Invalid orderbook quantity: {raw_quantity!r}.")
-        return raw_quantity * self.contract_size if qty_is_contracts else raw_quantity
-
-
-class ValidatedOrderbook(BaseModel):
-    """Phase 1 OrderbookSnapshot paired with exact Decimal microstructure diagnostics."""
-
-    model_config = ConfigDict(frozen=True)
-
-    snapshot: OrderbookSnapshot
-    best_bid: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    best_ask: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    mid_price: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    spread_pct: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    age_ms: int
-    raw_timestamp_ms: int | None = None
-
-
-class FundingRateInfo(BaseModel):
-    """Perpetual futures funding rate snapshot."""
-
-    model_config = ConfigDict(frozen=True)
-
-    symbol: str = Field(..., min_length=3)
-    timestamp: datetime
-    funding_rate: Decimal
-    mark_price: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    index_price: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    next_funding_timestamp: datetime | None = None
-
-
-class MarkPriceInfo(BaseModel):
-    """Perpetual futures mark/index price snapshot."""
-
-    model_config = ConfigDict(frozen=True)
-
-    symbol: str = Field(..., min_length=3)
-    timestamp: datetime
-    mark_price: Decimal = Field(..., gt=_DECIMAL_ZERO)
-    index_price: Decimal | None = Field(default=None, gt=_DECIMAL_ZERO)
-    basis_pct: Decimal | None = None
-
-
-class FuturesMarketState(BaseModel):
-    """Combined validated market state snapshot for downstream Phase 2B/2C execution."""
-
-    model_config = ConfigDict(frozen=True)
-
-    metadata: InstrumentMetadata
-    orderbook: ValidatedOrderbook
-    mark_price: MarkPriceInfo
-    funding_rate: FundingRateInfo
-
-
-def _utc_now() -> datetime:
-    return datetime.now(tz=UTC)
-
-
-def _ensure_utc(dt: datetime, label: str) -> datetime:
-    if dt.tzinfo is None or dt.utcoffset() is None:
-        raise DataIntegrityError(f"{label} must be timezone-aware UTC datetime, got {dt!r}.")
-    return dt.astimezone(UTC)
-
-
-def _ms_to_utc(timestamp_ms: int) -> datetime:
-    return datetime.fromtimestamp(timestamp_ms / 1000.0, tz=UTC)
-
-
-def _to_decimal(value: object, field_name: str) -> Decimal:
-    if isinstance(value, bool) or value is None:
-        raise DataIntegrityError(f"Field '{field_name}' cannot be converted to Decimal: {value!r}.")
-    if isinstance(value, Decimal):
-        dec = value
-    elif isinstance(value, int):
-        dec = Decimal(value)
-    elif isinstance(value, float):
-        if not math.isfinite(value):
-            raise DataIntegrityError(f"Field '{field_name}' is non-finite float: {value!r}.")
-        dec = Decimal(str(value))
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            raise DataIntegrityError(f"Field '{field_name}' is an empty string.")
-        try:
-            dec = Decimal(stripped)
-        except InvalidOperation as exc:
-            raise DataIntegrityError(
-                f"Field '{field_name}' is not a valid decimal string: {value!r}."
-            ) from exc
-    else:
-        raise DataIntegrityError(
-            f"Unsupported type for Decimal field '{field_name}': {type(value).__name__}."
-        )
-
-    if not dec.is_finite():
-        raise DataIntegrityError(f"Field '{field_name}' must be finite Decimal, got {dec!r}.")
-    return dec
-
-
-def _to_optional_decimal(value: object, field_name: str) -> Decimal | None:
-    if value is None:
-        return None
-    return _to_decimal(value, field_name)
-
-
-def _to_int_ms(value: object, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DataIntegrityError(f"Field '{field_name}' must be numeric timestamp ms, got {value!r}.")
-    if isinstance(value, float) and not math.isfinite(value):
-        raise DataIntegrityError(f"Field '{field_name}' is non-finite timestamp: {value!r}.")
-    return int(value)
-
-
-def _quantize_to_step(value: Decimal, step: Decimal, rounding_mode: str) -> Decimal:
-    try:
-        steps = (value / step).to_integral_value(rounding=rounding_mode)
-        return steps * step
-    except InvalidOperation as exc:
-        raise ValueError(
-            f"Decimal precision overflow while rounding {value} to step {step}."
-        ) from exc
-
-
-def _resolve_precision_step(
-    raw_value: object,
-    precision_mode: int,
-    field_name: str,
-) -> Decimal:
-    if raw_value is None:
-        raise DataIntegrityError(f"Missing required market precision field '{field_name}'.")
-
-    if precision_mode == CCXTPrecisionMode.TICK_SIZE:
-        step = _to_decimal(raw_value, field_name)
-        if step <= _DECIMAL_ZERO:
-            raise DataIntegrityError(f"Precision '{field_name}' must be > 0, got {step}.")
-        return step
-
-    if precision_mode == CCXTPrecisionMode.DECIMAL_PLACES:
-        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
-            raise DataIntegrityError(
-                f"DECIMAL_PLACES precision '{field_name}' must be numeric integer, got {raw_value!r}."
-            )
-        if isinstance(raw_value, float) and (not math.isfinite(raw_value) or not raw_value.is_integer()):
-            raise DataIntegrityError(
-                f"DECIMAL_PLACES precision '{field_name}' must be an exact integer, got {raw_value!r}."
-            )
-        places = int(raw_value)
-        if places < 0 or places > 18:
-            raise DataIntegrityError(
-                f"DECIMAL_PLACES precision '{field_name}' out of range [0, 18]: {places}."
-            )
-        return _DECIMAL_ONE.scaleb(-places)
-
-    raise MarketIsolationError(
-        f"Unsupported ccxt precisionMode ({precision_mode}) for '{field_name}'. "
-        "Only TICK_SIZE (4) and DECIMAL_PLACES (2) are supported."
-    )
-
-
-def _parse_timeframe_duration(timeframe: str) -> timedelta:
-    match = _TIMEFRAME_PATTERN.match(timeframe.strip())
-    if match is None:
-        raise ValueError(f"Invalid candle timeframe format: {timeframe!r}.")
-    amount = int(match.group(1))
-    unit = match.group(2)
-    if unit == "m":
-        return timedelta(minutes=amount)
-    if unit == "h":
-        return timedelta(hours=amount)
-    if unit == "d":
-        return timedelta(days=amount)
-    if unit == "w":
-        return timedelta(weeks=amount)
-    # Approximate calendar month conservatively (31 days) to avoid treating forming bar as closed.
-    return timedelta(days=31 * amount)
-
-
-def _get_nested_mapping(parent: Mapping[str, object], key: str) -> Mapping[str, object]:
-    val = parent.get(key)
-    if isinstance(val, Mapping):
-        return cast(Mapping[str, object], val)
-    return {}
-
-
-def _classify_exception(exc: Exception) -> FuturesAdapterError:
-    if isinstance(exc, FuturesAdapterError):
-        return exc
-
-    class_names = {cls.__name__ for cls in type(exc).__mro__}
-    if class_names & _RETRYABLE_ERROR_NAMES or isinstance(exc, (TimeoutError, ConnectionError, OSError)):
-        return ExchangeRetryableError(f"Retryable exchange error ({type(exc).__name__}): {exc}")
-    if class_names & _FATAL_ERROR_NAMES:
-        return ExchangeFatalError(f"Fatal exchange error ({type(exc).__name__}): {exc}")
-    return ExchangeFatalError(f"Unexpected exchange error ({type(exc).__name__}): {exc}")
 
 
 class CCXTFuturesAdapter:
@@ -409,9 +76,9 @@ class CCXTFuturesAdapter:
         sleep: SleepFn | None = None,
         rng: random.Random | None = None,
     ) -> None:
-        self._client: CCXTFuturesClientProtocol = client
-        self._config: FuturesAdapterConfig = config
-        self._clock: ClockFn = clock or _utc_now
+        self._client = client
+        self._config = config
+        self._clock: ClockFn = clock or utc_now
         self._sleep: SleepFn = sleep or asyncio.sleep
         self._rng: random.Random = rng or random.Random()
         self._allowed_settle: frozenset[str] = frozenset(
@@ -444,7 +111,7 @@ class CCXTFuturesAdapter:
             try:
                 return await fn()
             except Exception as exc:
-                classified = _classify_exception(exc)
+                classified = classify_exchange_exception(exc)
                 if not isinstance(classified, ExchangeRetryableError):
                     raise classified from exc
                 last_error = classified
@@ -473,117 +140,13 @@ class CCXTFuturesAdapter:
             f"{operation_name} failed after {max_attempts} attempts: {last_error}"
         ) from last_error
 
-    def _validate_symbol_format(self, symbol: str) -> None:
-        clean = symbol.strip()
-        if not clean or "/" not in clean or ":" not in clean:
-            raise MarketIsolationError(
-                f"Symbol '{symbol}' rejected: expected unified perpetual futures format "
-                "'BASE/QUOTE:SETTLE' (e.g., 'BTC/USDT:USDT')."
-            )
-
-    def _parse_instrument_metadata(
-        self,
-        symbol: str,
-        market: Mapping[str, object],
-    ) -> InstrumentMetadata:
-        self._validate_symbol_format(symbol)
-
-        if market.get("active") is False:
-            raise MarketIsolationError(f"Market '{symbol}' is inactive.")
-        if market.get("spot") is True:
-            raise MarketIsolationError(f"Market '{symbol}' rejected: spot markets are prohibited.")
-        if market.get("option") is True:
-            raise MarketIsolationError(f"Market '{symbol}' rejected: option markets are prohibited.")
-        if market.get("swap") is not True:
-            raise MarketIsolationError(
-                f"Market '{symbol}' rejected: only perpetual swap contracts are permitted."
-            )
-        if market.get("linear") is not True or market.get("inverse") is True:
-            raise MarketIsolationError(
-                f"Market '{symbol}' rejected: only linear perpetual contracts are supported."
-            )
-
-        base = str(market.get("base") or "").strip().upper()
-        quote = str(market.get("quote") or "").strip().upper()
-        settle = str(market.get("settle") or "").strip().upper()
-        if not base or not quote or not settle:
-            raise MarketIsolationError(
-                f"Market '{symbol}' missing base/quote/settle metadata."
-            )
-        if settle not in self._allowed_settle:
-            raise MarketIsolationError(
-                f"Market '{symbol}' settle currency '{settle}' not in allowed "
-                f"{sorted(self._allowed_settle)}."
-            )
-
-        contract_size_raw = market.get("contractSize")
-        contract_size = (
-            _DECIMAL_ONE
-            if contract_size_raw is None
-            else _to_decimal(contract_size_raw, "contractSize")
-        )
-        if contract_size <= _DECIMAL_ZERO:
-            raise DataIntegrityError(
-                f"Market '{symbol}' contractSize must be > 0, got {contract_size}."
-            )
-
-        precision = _get_nested_mapping(market, "precision")
-        precision_mode = int(self._client.precisionMode)
-        quantity_step = _resolve_precision_step(
-            precision.get("amount"),
-            precision_mode,
-            "precision.amount",
-        )
-        price_tick = _resolve_precision_step(
-            precision.get("price"),
-            precision_mode,
-            "precision.price",
-        )
-
-        limits = _get_nested_mapping(market, "limits")
-        amount_limits = _get_nested_mapping(limits, "amount")
-        cost_limits = _get_nested_mapping(limits, "cost")
-        leverage_limits = _get_nested_mapping(limits, "leverage")
-
-        min_amount = _to_optional_decimal(amount_limits.get("min"), "limits.amount.min")
-        max_amount = _to_optional_decimal(amount_limits.get("max"), "limits.amount.max")
-        min_notional = _to_optional_decimal(cost_limits.get("min"), "limits.cost.min")
-        max_leverage = _to_optional_decimal(leverage_limits.get("max"), "limits.leverage.max")
-
-        if min_amount is not None and min_amount <= _DECIMAL_ZERO:
-            min_amount = None
-        if max_amount is not None and max_amount <= _DECIMAL_ZERO:
-            max_amount = None
-        if max_leverage is not None and max_leverage <= _DECIMAL_ZERO:
-            max_leverage = None
-
-        maker_fee = _to_optional_decimal(market.get("maker"), "maker")
-        taker_fee = _to_optional_decimal(market.get("taker"), "taker")
-
-        return InstrumentMetadata(
-            market_type=MarketType.CEX_PERPETUAL_FUTURES,
-            symbol=symbol,
-            base=base,
-            quote=quote,
-            settle=settle,
-            contract_size=contract_size,
-            quantity_step=quantity_step,
-            price_tick=price_tick,
-            min_amount=min_amount,
-            max_amount=max_amount,
-            min_notional_usdt=min_notional,
-            maker_fee=maker_fee,
-            taker_fee=taker_fee,
-            max_leverage=max_leverage,
-        )
-
     async def load_instrument_metadata(
         self,
         symbol: str,
         *,
         reload: bool = False,
     ) -> InstrumentMetadata:
-        self._validate_symbol_format(symbol)
+        validate_symbol_format(symbol)
         if not reload and symbol in self._metadata_cache:
             return self._metadata_cache[symbol]
 
@@ -599,9 +162,11 @@ class CCXTFuturesAdapter:
                 f"Symbol '{symbol}' not found on exchange '{self._config.exchange_id}'."
             )
 
-        metadata = self._parse_instrument_metadata(
+        metadata = parse_instrument_metadata(
             symbol,
             cast(Mapping[str, object], market_obj),
+            precision_mode=int(self._client.precisionMode),
+            allowed_settle=self._allowed_settle,
         )
         self._metadata_cache[symbol] = metadata
         return metadata
@@ -615,11 +180,11 @@ class CCXTFuturesAdapter:
         limit: int = 250,
         exclude_unclosed: bool = True,
     ) -> tuple[Candle, ...]:
-        self._validate_symbol_format(symbol)
+        validate_symbol_format(symbol)
         if limit <= 0:
             raise ValueError(f"limit must be >= 1, got {limit}.")
-        tf_duration = _parse_timeframe_duration(timeframe)
-        now_utc = _ensure_utc(self._clock(), "clock()")
+        tf_duration = parse_timeframe_duration(timeframe)
+        now_utc = ensure_utc(self._clock(), "clock()")
 
         raw_rows = await self._call_with_retry(
             "fetch_ohlcv",
@@ -637,18 +202,17 @@ class CCXTFuturesAdapter:
         for row in raw_rows:
             if not isinstance(row, Sequence) or len(row) < 6:
                 raise DataIntegrityError(f"Malformed OHLCV row for '{symbol}': {row!r}.")
-            ts_ms = _to_int_ms(row[0], "ohlcv.timestamp")
-            open_dt = _ms_to_utc(ts_ms)
+            open_dt = ms_to_utc(to_int_ms(row[0], "ohlcv.timestamp"))
             if exclude_unclosed and (open_dt + tf_duration) > now_utc:
                 continue
 
-            open_p = _to_decimal(row[1], "ohlcv.open")
-            high_p = _to_decimal(row[2], "ohlcv.high")
-            low_p = _to_decimal(row[3], "ohlcv.low")
-            close_p = _to_decimal(row[4], "ohlcv.close")
-            volume = _to_decimal(row[5], "ohlcv.volume")
+            open_p = to_decimal(row[1], "ohlcv.open")
+            high_p = to_decimal(row[2], "ohlcv.high")
+            low_p = to_decimal(row[3], "ohlcv.low")
+            close_p = to_decimal(row[4], "ohlcv.close")
+            volume = to_decimal(row[5], "ohlcv.volume")
 
-            if min(open_p, high_p, low_p, close_p) <= _DECIMAL_ZERO or volume < _DECIMAL_ZERO:
+            if min(open_p, high_p, low_p, close_p) <= Decimal(0) or volume < Decimal(0):
                 raise DataIntegrityError(
                     f"Non-positive OHLC or negative volume for '{symbol}' at {open_dt.isoformat()}."
                 )
@@ -670,40 +234,6 @@ class CCXTFuturesAdapter:
             )
 
         return tuple(by_timestamp[ts] for ts in sorted(by_timestamp))
-
-    def _aggregate_side_levels(
-        self,
-        raw_levels: object,
-        *,
-        side_name: str,
-        metadata: InstrumentMetadata,
-        descending: bool,
-    ) -> list[tuple[Decimal, Decimal]]:
-        if not isinstance(raw_levels, Sequence) or isinstance(raw_levels, (str, bytes)):
-            raise DataIntegrityError(f"Orderbook '{side_name}' must be a sequence.")
-
-        aggregated: dict[Decimal, Decimal] = {}
-        for entry in raw_levels:
-            if not isinstance(entry, Sequence) or len(entry) < 2:
-                raise DataIntegrityError(f"Malformed orderbook {side_name} level: {entry!r}.")
-            price = _to_decimal(entry[0], f"{side_name}.price")
-            raw_qty = _to_decimal(entry[1], f"{side_name}.quantity")
-            if price <= _DECIMAL_ZERO or raw_qty <= _DECIMAL_ZERO:
-                raise DataIntegrityError(
-                    f"Orderbook {side_name} level must have positive price and quantity: "
-                    f"price={price}, qty={raw_qty}."
-                )
-            base_qty = metadata.normalize_orderbook_base_qty(
-                raw_qty,
-                qty_is_contracts=self._config.orderbook_qty_is_contracts,
-            )
-            aggregated[price] = aggregated.get(price, _DECIMAL_ZERO) + base_qty
-
-        if not aggregated:
-            raise DataIntegrityError(f"Orderbook '{side_name}' is empty.")
-
-        sorted_prices = sorted(aggregated.keys(), reverse=descending)
-        return [(price, aggregated[price]) for price in sorted_prices]
 
     async def fetch_orderbook_snapshot(
         self,
@@ -727,7 +257,7 @@ class CCXTFuturesAdapter:
         if not isinstance(raw_book, Mapping):
             raise DataIntegrityError("fetch_order_book() returned a non-mapping response.")
 
-        now_utc = _ensure_utc(self._clock(), "clock()")
+        now_utc = ensure_utc(self._clock(), "clock()")
         raw_ts_obj = raw_book.get("timestamp")
         if raw_ts_obj is None:
             if self._config.require_exchange_timestamp:
@@ -738,8 +268,8 @@ class CCXTFuturesAdapter:
             raw_timestamp_ms: int | None = None
             age_ms = 0
         else:
-            raw_timestamp_ms = _to_int_ms(raw_ts_obj, "orderbook.timestamp")
-            ob_timestamp = _ms_to_utc(raw_timestamp_ms)
+            raw_timestamp_ms = to_int_ms(raw_ts_obj, "orderbook.timestamp")
+            ob_timestamp = ms_to_utc(raw_timestamp_ms)
             age_ms = int((now_utc - ob_timestamp).total_seconds() * 1000.0)
             if age_ms > self._config.max_orderbook_age_ms:
                 raise DataIntegrityError(
@@ -752,16 +282,18 @@ class CCXTFuturesAdapter:
                     f"age={age_ms}ms < -{self._config.max_future_skew_ms}ms."
                 )
 
-        bids_dec = self._aggregate_side_levels(
+        bids_dec = aggregate_orderbook_side_levels(
             raw_book.get("bids"),
             side_name="bids",
             metadata=inst,
+            qty_is_contracts=self._config.orderbook_qty_is_contracts,
             descending=True,
         )
-        asks_dec = self._aggregate_side_levels(
+        asks_dec = aggregate_orderbook_side_levels(
             raw_book.get("asks"),
             side_name="asks",
             metadata=inst,
+            qty_is_contracts=self._config.orderbook_qty_is_contracts,
             descending=False,
         )
 
@@ -798,72 +330,61 @@ class CCXTFuturesAdapter:
         )
 
     async def fetch_funding_rate(self, symbol: str) -> FundingRateInfo:
-        self._validate_symbol_format(symbol)
+        validate_symbol_format(symbol)
         raw = await self._call_with_retry(
             "fetch_funding_rate",
             lambda: self._client.fetch_funding_rate(symbol),
         )
         if not isinstance(raw, Mapping):
             raise DataIntegrityError("fetch_funding_rate() returned a non-mapping response.")
-
         rate_raw = raw.get("fundingRate")
         if rate_raw is None:
             raise DataIntegrityError(f"Funding rate missing for '{symbol}'.")
-        funding_rate = _to_decimal(rate_raw, "fundingRate")
-
+        funding_rate = to_decimal(rate_raw, "fundingRate")
         ts_obj = raw.get("timestamp")
         timestamp = (
-            _ensure_utc(self._clock(), "clock()")
+            ensure_utc(self._clock(), "clock()")
             if ts_obj is None
-            else _ms_to_utc(_to_int_ms(ts_obj, "fundingRate.timestamp"))
+            else ms_to_utc(to_int_ms(ts_obj, "fundingRate.timestamp"))
         )
         next_ts_obj = raw.get("nextFundingTimestamp")
         next_funding_ts = (
             None
             if next_ts_obj is None
-            else _ms_to_utc(_to_int_ms(next_ts_obj, "nextFundingTimestamp"))
+            else ms_to_utc(to_int_ms(next_ts_obj, "nextFundingTimestamp"))
         )
-        mark_price = _to_optional_decimal(raw.get("markPrice"), "fundingRate.markPrice")
-        index_price = _to_optional_decimal(raw.get("indexPrice"), "fundingRate.indexPrice")
-
         return FundingRateInfo(
             symbol=symbol,
             timestamp=timestamp,
             funding_rate=funding_rate,
-            mark_price=mark_price,
-            index_price=index_price,
+            mark_price=to_optional_decimal(raw.get("markPrice"), "fundingRate.markPrice"),
+            index_price=to_optional_decimal(raw.get("indexPrice"), "fundingRate.indexPrice"),
             next_funding_timestamp=next_funding_ts,
         )
 
     async def fetch_mark_price(self, symbol: str) -> MarkPriceInfo:
-        self._validate_symbol_format(symbol)
+        validate_symbol_format(symbol)
         raw = await self._call_with_retry(
             "fetch_mark_price",
             lambda: self._client.fetch_mark_price(symbol),
         )
         if not isinstance(raw, Mapping):
             raise DataIntegrityError("fetch_mark_price() returned a non-mapping response.")
-
         mark_raw = raw.get("markPrice")
         if mark_raw is None:
             raise DataIntegrityError(f"Mark price missing for '{symbol}'.")
-        mark_price = _to_decimal(mark_raw, "markPrice")
-        if mark_price <= _DECIMAL_ZERO:
+        mark_price = to_decimal(mark_raw, "markPrice")
+        if mark_price <= Decimal(0):
             raise DataIntegrityError(f"Mark price must be > 0 for '{symbol}', got {mark_price}.")
-
-        index_price = _to_optional_decimal(raw.get("indexPrice"), "indexPrice")
-        if index_price is not None and index_price <= _DECIMAL_ZERO:
+        index_price = to_optional_decimal(raw.get("indexPrice"), "indexPrice")
+        if index_price is not None and index_price <= Decimal(0):
             raise DataIntegrityError(f"Index price must be > 0 for '{symbol}', got {index_price}.")
-
-        basis_pct: Decimal | None = None
-        if index_price is not None:
-            basis_pct = (mark_price - index_price) / index_price
-
+        basis_pct = (mark_price - index_price) / index_price if index_price is not None else None
         ts_obj = raw.get("timestamp")
         timestamp = (
-            _ensure_utc(self._clock(), "clock()")
+            ensure_utc(self._clock(), "clock()")
             if ts_obj is None
-            else _ms_to_utc(_to_int_ms(ts_obj, "markPrice.timestamp"))
+            else ms_to_utc(to_int_ms(ts_obj, "markPrice.timestamp"))
         )
         return MarkPriceInfo(
             symbol=symbol,
@@ -902,6 +423,7 @@ def create_ccxt_futures_client(
     secret: str | None = None,
     password: str | None = None,
     sandbox: bool = False,
+    demo_trading: bool = False,
     timeout_ms: int = 10_000,
 ) -> CCXTFuturesClientProtocol:
     """Instantiate a ccxt.async_support client hard-locked to defaultType='swap'."""
@@ -923,6 +445,11 @@ def create_ccxt_futures_client(
         params["password"] = password
 
     client = exchange_cls(params)
-    if sandbox:
+    if demo_trading or (sandbox and exchange_id.lower() == "binanceusdm"):
+        if hasattr(client, "enable_demo_trading"):
+            client.enable_demo_trading(True)
+        else:
+            client.set_sandbox_mode(True)
+    elif sandbox:
         client.set_sandbox_mode(True)
     return cast(CCXTFuturesClientProtocol, client)
