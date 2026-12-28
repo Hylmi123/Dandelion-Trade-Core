@@ -5,6 +5,7 @@ import random
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
+from typing import Self, cast
 
 from src.adapters.futures_models import (
     CCXTFuturesClientProtocol,
