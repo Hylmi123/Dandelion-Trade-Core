@@ -4,10 +4,17 @@ All notable changes to **`dandelion-trade-core`** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [2.0.0-rc.1] — 2026-12-28
 ### Added
-- `THREAT_MODEL.md` documenting trust boundaries, STRIDE mitigations, and residual risks.
-- `CONTRIBUTING.md`, `docker-compose.yml`, and `.devcontainer/devcontainer.json`.
-- Planned for Period 3 (`v1.6.0`): Laptop Safety Shield, `ccxt.pro` cross-venue order flow, and optional Telegram mobile alerts/kill-switch.
+- **Single Version Source (`src/version.py`):** Unified version propagation from package metadata into `control_plane.py`, `local_app.py`, and `launcher.py`, paired with `tests/test_version.py`.
+- **Historical Data Loader & E2E Baseline Runner (`src/backtest/data_loader.py`, `src/backtest/baseline_runner.py`):** CSV/JSON `BacktestBar` loader with UTC/Decimal validation, causal `MTFRegimeClassifier + AdaptiveExitManager + SimulatedPerpExchange` runner, `run_default_baseline_wfo()`, and JSON report export.
+- **SQLite `v1 -> v2` Safe Migration (`src/storage/migrations.py`):** WAL-safe backup-first schema upgrade adding `historical_bars` and `order_flow_snapshots` tables (`TEXT` lossless decimals).
+- **Web UI Backtest Lab & Smart Venue Hint (`src/web/backtest_views.py`):** Interactive `/backtest` Walk-Forward runner and lowest effective cost CEX recommendation card.
+- **One-Click Laptop Launchers:** `Start-Dandelion.bat` (Windows) and `Start-Dandelion.command` (macOS).
+- **Governance & CI Hygiene:** Pinned explicit `[tool.ruff.lint]` ruleset and `isort` config in `pyproject.toml`, enabled GitHub PR inline annotations (`--output-format=github`), added `.github/pull_request_template.md`, and documented `DANDELION_MASTER_PASSPHRASE` and `DTC_OPERATOR_TOKEN_SHA256` in `.env.example`.
+
+### Changed
+- **Modular Submodule Splits (`<400 LOC`):** Split `ccxt_futures.py` (`futures_models.py`, `futures_parsers.py`), `vault.py` (`vault_models.py`, `vault_policies.py`), and `live_executor.py` (`live_helpers.py`) with full backward-compatible re-exports and expanded offline edge-case tests (`test_ccxt_futures_edges.py`, `test_vault_live_edges.py`).
 
 ## [1.6.0] — 2026-12-26
 ### Added

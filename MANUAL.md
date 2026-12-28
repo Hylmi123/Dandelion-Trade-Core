@@ -50,6 +50,10 @@ uv run pytest -v --cov=src --cov-report=term-missing --cov-fail-under=80
 
 ## 3. Menjalankan Local Web UI (Cara Paling Mudah)
 
+### Cara Termudah (Tanpa Mengetik Command)
+* **Windows:** Klik 2× **`Start-Dandelion.bat`** di folder proyek.
+* **macOS:** Klik 2× **`Start-Dandelion.command`**.
+
 ### A. Mode Cepat (Jelajah / Uji Tanpa Simpan Kunci Permanen)
 ```bash
 uv run python -m src.web.launcher
@@ -103,6 +107,10 @@ Setel passphrase lokal di sesi terminal sebelum menjalankan launcher (jangan sim
 
 5. **Mode Jelajah (`/explore`):**
    * Ringkasan aturan teknis 2026 dari seluruh 5 bursa target tanpa perlu login API key.
+
+6. **Lab Backtest (`/backtest`):**
+   * Menampilkan **Smart Venue Hint** (bursa CEX berbiaya total efektif + funding paling rendah saat ini).
+   * Tempel data OHLCV CSV Anda, tentukan `Train Bars`, `Purge Gap`, `Test Bars`, dan `Sealed Holdout`, lalu klik **Jalankan Walk-Forward Evaluator** untuk melihat status `LULUS` / `OVERFIT`, **WFE**, **DSR**, dan tabel **Cost-Stress Ladder**.
 
 ---
 

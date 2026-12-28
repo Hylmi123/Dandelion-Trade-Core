@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dandelion-trade-core"
-version = "1.6.0"
+version = "2.0.0rc1"
 description = "Deterministic, rule-based multi-account algorithmic trading engine and non-discretionary execution platform."
 readme = "README.md"
 license = "Apache-2.0"
