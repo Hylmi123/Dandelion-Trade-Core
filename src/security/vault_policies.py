@@ -11,6 +11,7 @@ from src.security.vault_models import (
     utc_now,
 )
 
+
 def parse_ip_or_network(raw_entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
     """Parse an IP/CIDR entry and strictly forbid 0.0.0.0/0 or ::/0 wildcards."""
     cleaned = raw_entry.strip()
