@@ -8,12 +8,16 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.adapters.futures_models import InstrumentMetadata
 from src.adapters.venue_drivers import (
     AuthScheme,
     UnknownVenueDriverError,
     get_venue_capability,
     list_supported_venues,
 )
+from src.backtest.baseline_runner import run_default_baseline_wfo
+from src.backtest.data_loader import load_backtest_bars_from_csv_text
+from src.backtest.walk_forward import WFOConfig
 from src.execution.circuit_breaker import CircuitBreaker
 from src.fees.fee_registry import ExecutionRole, VenueFeeRegistry, build_default_fee_registry
 from src.security.key_formats import validate_exchange_api_secret_format
@@ -25,6 +29,7 @@ from src.security.vault import (
 from src.storage.repositories import AuditStorageProtocol
 from src.storage.sqlite_store import SQLiteAuditStorage
 from src.version import APP_VERSION
+from src.web.backtest_views import compute_smart_venue_hint, render_backtest_page
 from src.web.risk_presets import (
     RiskPreviewResult,
     compute_human_risk_preview,
@@ -515,6 +520,93 @@ def create_local_web_app(
             only_execution_enabled=False,
         )
         return HTMLResponse(render_fees_page(strings=strings, comparisons=comparisons))
+
+    @app.get("/backtest", response_class=HTMLResponse)
+    def backtest_page(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        hint = compute_smart_venue_hint(fees)
+        return HTMLResponse(
+            render_backtest_page(strings=strings, csrf_token=guard.csrf_token, venue_hint=hint)
+        )
+
+    @app.post("/backtest/run", response_class=HTMLResponse)
+    async def backtest_run(request: Request, lang: str = Query(default="id")) -> Response:
+        strings = get_ui_strings(lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(form):
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        symbol = form.get("symbol", "BTC/USDT:USDT").strip().upper()
+        exch_id = form.get("exchange_id", "binanceusdm").strip().lower()
+        hint = compute_smart_venue_hint(fees, symbol=symbol)
+        try:
+            bars = load_backtest_bars_from_csv_text(
+                form.get("csv_text", ""),
+                symbol=symbol,
+                timeframe="1h",
+            )
+            fee_profile = fees.get_profile(exch_id, symbol=symbol)
+            wfo_cfg = WFOConfig(
+                initial_train_bars=int(form.get("initial_train_bars", "60")),
+                purge_gap_bars=int(form.get("purge_gap_bars", "4")),
+                test_bars=int(form.get("test_bars", "25")),
+                sealed_holdout_bars=int(form.get("sealed_holdout_bars", "15")),
+                min_train_trades=0,
+            )
+            base_asset = symbol.split("/", maxsplit=1)[0]
+            meta = InstrumentMetadata(
+                symbol=symbol,
+                base=base_asset,
+                quote="USDT",
+                settle="USDT",
+                contract_size=Decimal(1),
+                quantity_step=Decimal("0.001"),
+                price_tick=Decimal("0.1"),
+                min_amount=Decimal("0.001"),
+                min_notional_usdt=Decimal(5),
+            )
+            result = run_default_baseline_wfo(
+                bars,
+                metadata=meta,
+                fee_profile=fee_profile,
+                wfo_config=wfo_cfg,
+                parameter_grid=(
+                    {
+                        "ker_period": 6,
+                        "tsmom_period": 6,
+                        "atr_period": 5,
+                        "vol_lookback": 15,
+                        "structure_half_window": 4,
+                        "trend_enter_ker": 0.30,
+                    },
+                ),
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            return HTMLResponse(
+                render_backtest_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    venue_hint=hint,
+                    flash_msg=f"Backtest gagal dijalankan: {exc}",
+                    flash_ok=False,
+                ),
+                status_code=400,
+            )
+
+        return HTMLResponse(
+            render_backtest_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                venue_hint=hint,
+                wfo_result=result,
+                flash_msg="Evaluasi Walk-Forward selesai.",
+                flash_ok=not result.is_overfit,
+            )
+        )
 
     @app.get("/explore", response_class=HTMLResponse)
     def explore_page(request: Request, lang: str = Query(default="id")) -> Response:

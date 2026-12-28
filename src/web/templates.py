@@ -43,6 +43,7 @@ def _render_layout(
     lang = escape(strings.lang)
     other_lang = "en" if strings.lang == "id" else "id"
     other_label = "EN" if strings.lang == "id" else "ID"
+    backtest_label = "Lab Backtest" if strings.lang == "id" else "Backtest Lab"
     return (
         f"<!doctype html><html lang='{lang}'><head><meta charset='utf-8'>"
         f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -54,6 +55,7 @@ def _render_layout(
         f"<a href='/onboarding?lang={lang}'>{escape(strings.nav_onboarding)}</a>"
         f"<a href='/risk?lang={lang}'>{escape(strings.nav_risk)}</a>"
         f"<a href='/fees?lang={lang}'>{escape(strings.nav_fees)}</a>"
+        f"<a href='/backtest?lang={lang}'>{escape(backtest_label)}</a>"
         f"<a href='/explore?lang={lang}'>{escape(strings.nav_explore)}</a>"
         f"<a href='/?lang={other_lang}' class='badge info'>{other_label}</a>"
         f"</div></nav>{flash_html}{body_html}</div></body></html>"
@@ -164,7 +166,9 @@ def render_onboarding_page(
         (v for v in venues if v.exchange_id == selected_exchange),
         venues[0],
     )
-    checklist_items = "".join(f"<li>{escape(item)}</li>" for item in active_venue.onboarding_checklist)
+    checklist_items = "".join(
+        f"<li>{escape(item)}</li>" for item in active_venue.onboarding_checklist
+    )
     passphrase_field = (
         "<label>Passphrase API (Wajib untuk OKX)</label>"
         "<input type='password' name='passphrase' autocomplete='off'>"
@@ -236,6 +240,9 @@ def render_risk_page(
     )
     summary_txt = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
     warn_cls = "ok" if preview.warning_level.value == "SAFE" else "warn"
+    eq_val = escape(str(preview.equity_usdt))
+    rp_val = escape(str(preview.risk_per_trade_pct))
+    lev_val = escape(str(preview.max_leverage))
 
     body = (
         f"<div class='grid'>{preset_cards}</div>"
@@ -246,13 +253,11 @@ def render_risk_page(
         f"<form method='post' action='/risk/preview?lang={lang}'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
         "<label>Modal Sesi (USDT)</label>"
-        f"<input type='text' name='equity_usdt' value='{escape(str(preview.equity_usdt))}' required>"
+        f"<input type='text' name='equity_usdt' value='{eq_val}' required>"
         "<label>Risiko per Trade (fraksi, mis. 0.005 = 0.5%)</label>"
-        f"<input type='text' name='risk_pct' value='{escape(str(preview.risk_per_trade_pct))}' "
-        "required>"
+        f"<input type='text' name='risk_pct' value='{rp_val}' required>"
         "<label>Batas Leverage Maksimum (1 - 10)</label>"
-        f"<input type='text' name='max_leverage' value='{escape(str(preview.max_leverage))}' "
-        "required>"
+        f"<input type='text' name='max_leverage' value='{lev_val}' required>"
         "<label><input type='checkbox' name='confirm_high_leverage' value='1'> "
         "Saya sadar risiko jika memilih leverage &gt; 5x</label><br><br>"
         "<button type='submit'>Hitung & Terapkan Risiko</button></form></div>"
