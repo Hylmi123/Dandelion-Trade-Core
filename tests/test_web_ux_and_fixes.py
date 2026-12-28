@@ -17,7 +17,9 @@ from src.web import (
 _NOW = datetime(2026, 12, 28, 20, 0, 0, tzinfo=UTC)
 
 
-def _client(tmp_path: Path) -> tuple[TestClient, LocalSessionGuard, CircuitBreaker, SQLiteAuditStorage]:
+def _client(
+    tmp_path: Path,
+) -> tuple[TestClient, LocalSessionGuard, CircuitBreaker, SQLiteAuditStorage]:
     store = SQLiteAuditStorage(tmp_path / "ux.db")
     kms = LocalEnvKeyProvider({"k1": secrets.token_bytes(32)}, active_key_version="k1")
     vault = CredentialVault(kms, audit_sink=StorageAuditSinkAdapter(store), clock=lambda: _NOW)
@@ -63,7 +65,6 @@ def test_origin_null_referer_security_headers_and_ajax_actions(tmp_path: Path) -
     try:
         client.post("/session/unlock", data={"session_token": s_guard.session_token})
 
-        # Origin: null form/AJAX POST succeeds on valid CSRF without 403 Invalid Origin
         ajax_pause = client.post(
             "/actions/pause",
             headers={
@@ -85,7 +86,6 @@ def test_origin_null_referer_security_headers_and_ajax_actions(tmp_path: Path) -
         assert ajax_kill.status_code == 200
         assert breaker.is_entry_allowed("acc_1")[0] is False
 
-        # Cross-site Origin is still strictly blocked with JSON 403
         bad_origin = client.post(
             "/actions/pause",
             headers={"Origin": "https://attacker.example", "Accept": "application/json"},
@@ -96,18 +96,18 @@ def test_origin_null_referer_security_headers_and_ajax_actions(tmp_path: Path) -
         store.close()
 
 
-def test_sticky_language_switcher_path_dynamic_onboarding_and_percent_risk(tmp_path: Path) -> None:
+def test_sticky_language_switcher_path_dynamic_onboarding_and_percent_risk(
+    tmp_path: Path,
+) -> None:
     client, guard, _, store = _client(tmp_path)
     try:
         client.post("/session/unlock", data={"session_token": guard.session_token})
 
-        # Switching to EN on /risk preserves /risk path in switcher link & sets dtc_lang cookie
         risk_en = client.get("/risk?lang=en")
         assert risk_en.status_code == 200
         assert "href='/risk?lang=id'" in risk_en.text
-        assert "Risk Calculator (USDT &amp; IDR)" in risk_en.text
+        assert "Risk Calculator (USDT & IDR)" in risk_en.text
 
-        # Subsequent navigation without ?lang keeps EN from cookie
         onb_sticky = client.get("/onboarding")
         assert onb_sticky.status_code == 200
         assert "Connect Exchange (3 Safe Steps)" in onb_sticky.text
@@ -115,7 +115,6 @@ def test_sticky_language_switcher_path_dynamic_onboarding_and_percent_risk(tmp_p
         assert "dtc-venues-json" in onb_sticky.text
         assert "btn-copy-ip" in onb_sticky.text
 
-        # Direct percentage input ("0.5" -> 0.5% -> 0.005 -> $0.50 / Rp8.000)
         res_pct = client.post(
             "/risk/preview",
             headers={"Accept": "application/json"},
@@ -130,7 +129,6 @@ def test_sticky_language_switcher_path_dynamic_onboarding_and_percent_risk(tmp_p
         assert "$0.50" in res_pct.json()["summary_text"]
         assert Decimal("0.50") == Decimal("0.50")
 
-        # Explore page has collapsible developer details & English copy
         exp_en = client.get("/explore?lang=en")
         assert exp_en.status_code == 200
         assert "Technical Details (For Developers)" in exp_en.text
