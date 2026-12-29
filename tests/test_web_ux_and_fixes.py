@@ -3,8 +3,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+import src.web.local_app as local_app_mod
 from src.execution.allocation_models import StrategySleeve
 from src.execution.circuit_breaker import CircuitBreaker
 from src.execution.live_models import ExecutionOutcome, ExecutionTelemetry
@@ -19,6 +21,7 @@ from src.web import (
     compute_human_risk_preview,
     create_local_web_app,
 )
+from src.web.ui_assets import UI_CSS, UI_JS
 
 _NOW = datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)
 
@@ -228,5 +231,103 @@ def test_dashboard_shows_open_trades_history_lang_leverage_25x_and_delete_accoun
             max_leverage=Decimal(25),
         )
         assert prev_25.approx_liq_move_pct == Decimal("4.0")
+    finally:
+        store.close()
+
+
+def test_ui_assets_grid4_confirm_and_default_live_verifier_handles_ccxt_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert ".grid-4{" in UI_CSS
+    assert ".grid-4{grid-template-columns:1fr}" in UI_CSS
+    assert "form.dataset.confirm" in UI_JS
+    assert "document.documentElement.lang" in UI_JS
+
+    class _FakeCCXTAuthError(Exception):
+        pass
+
+    closed_count = 0
+
+    class _FakeVerifyClient:
+        def __init__(self, *, should_fail: bool) -> None:
+            self._should_fail = should_fail
+
+        async def fetch_balance(self) -> dict[str, object]:
+            if self._should_fail:
+                raise _FakeCCXTAuthError(
+                    "-2015 Invalid API-key, IP, or permissions for action."
+                )
+            return {"USDT": {"free": 100.0}}
+
+        async def close(self) -> None:
+            nonlocal closed_count
+            closed_count += 1
+
+    store = SQLiteAuditStorage(tmp_path / "default_verify.db")
+    kms = LocalEnvKeyProvider({"k1": secrets.token_bytes(32)}, active_key_version="k1")
+    vault = CredentialVault(kms, audit_sink=StorageAuditSinkAdapter(store), clock=lambda: _NOW)
+    breaker = CircuitBreaker(clock=lambda: _NOW)
+    guard = LocalSessionGuard()
+    app = create_local_web_app(
+        vault=vault,
+        circuit_breaker=breaker,
+        storage=store,
+        session_guard=guard,
+        public_ip_provider=lambda: "203.0.113.10",
+        clock=lambda: _NOW,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    try:
+        client.post("/session/unlock", data={"session_token": guard.session_token})
+
+        monkeypatch.setattr(
+            local_app_mod,
+            "create_ccxt_futures_client",
+            lambda *_args, **_kwargs: _FakeVerifyClient(should_fail=True),
+        )
+        rejected = client.post(
+            "/onboarding/validate",
+            headers={"Accept": "application/json"},
+            data={
+                "csrf_token": guard.csrf_token,
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_real_fail",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "BAD_KEY_12345678",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
+            },
+        )
+        assert rejected.status_code == 403
+        assert "IP Whitelist" in rejected.json()["error"]
+        assert closed_count == 1
+
+        monkeypatch.setattr(
+            local_app_mod,
+            "create_ccxt_futures_client",
+            lambda *_args, **_kwargs: _FakeVerifyClient(should_fail=False),
+        )
+        accepted = client.post(
+            "/onboarding/validate",
+            headers={"Accept": "application/json"},
+            data={
+                "csrf_token": guard.csrf_token,
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_real_ok",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "OK_KEY_12345678",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
+            },
+        )
+        assert accepted.status_code == 200
+        assert closed_count == 2
     finally:
         store.close()
