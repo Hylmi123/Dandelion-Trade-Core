@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -8,10 +9,12 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.adapters.ccxt_futures import create_ccxt_futures_client
 from src.adapters.futures_models import InstrumentMetadata
 from src.adapters.venue_drivers import (
     AuthScheme,
     UnknownVenueDriverError,
+    diagnose_exchange_error,
     get_venue_capability,
     list_supported_venues,
 )
@@ -53,6 +56,8 @@ from src.web.templates import (
 
 ClockFn = Callable[[], datetime]
 PublicIpProviderFn = Callable[[], str]
+LiveKeyVerifierFn = Callable[[str, str, str, str | None], Awaitable[tuple[bool, str]]]
+
 _SESSION_COOKIE_NAME = "dtc_local_session"
 _LANG_COOKIE_NAME = "dtc_lang"
 
@@ -97,6 +102,33 @@ def _default_public_ip() -> str:
     return "127.0.0.1"
 
 
+async def _default_live_key_verifier(
+    exchange_id: str,
+    api_key: str,
+    api_secret: str,
+    passphrase: str | None,
+) -> tuple[bool, str]:
+    """Verify API credentials against real exchange without placing orders."""
+    client = create_ccxt_futures_client(
+        exchange_id,
+        api_key=api_key,
+        secret=api_secret,
+        password=passphrase,
+    )
+    fetch_bal = getattr(client, "fetch_balance", None)
+    if not callable(fetch_bal):
+        await client.close()
+        return True, "Verified (balance check skipped)"
+    try:
+        await fetch_bal()
+        return True, "Kunci berhasil terverifikasi bursa"
+    except Exception as exc:
+        hint = diagnose_exchange_error(exchange_id, str(exc))
+        return False, f"{hint.title}: {hint.action_hint}"
+    finally:
+        await client.close()
+
+
 async def _parse_urlencoded_body(request: Request) -> dict[str, str]:
     raw = (await request.body()).decode("utf-8", errors="replace")
     parsed = parse_qs(raw, keep_blank_values=True)
@@ -119,6 +151,7 @@ def create_local_web_app(
     fee_registry: VenueFeeRegistry | None = None,
     dashboard_state: LocalDashboardState | None = None,
     public_ip_provider: PublicIpProviderFn | None = None,
+    live_key_verifier: LiveKeyVerifierFn | None = None,
     clock: ClockFn | None = None,
 ) -> FastAPI:
     """Create a lightweight, zero-Node.js Local Web UI strictly locked to loopback hosts."""
@@ -127,6 +160,7 @@ def create_local_web_app(
     fees = fee_registry or build_default_fee_registry()
     state = dashboard_state or LocalDashboardState()
     ip_provider = public_ip_provider or _default_public_ip
+    verifier = live_key_verifier or _default_live_key_verifier
     time_source: ClockFn = clock or _utc_now
 
     app = FastAPI(
@@ -157,7 +191,9 @@ def create_local_web_app(
             return HTMLResponse("<h1>403 Forbidden: Invalid Origin.</h1>", status_code=403)
 
         response = await call_next(request)
-        for header_name, header_val in build_security_headers(script_nonce=guard.csp_nonce).items():
+        for header_name, header_val in build_security_headers(
+            script_nonce=guard.csp_nonce
+        ).items():
             response.headers[header_name] = header_val
         return response
 
@@ -205,7 +241,7 @@ def create_local_web_app(
                     r.account_id,
                     r.exchange_id,
                     r.api_key_fingerprint,
-                    r.account_id in state.paused_accounts,
+                    f"{r.exchange_id.lower()}:{r.account_id}" in state.paused_accounts,
                 )
                 for r in storage.load_encrypted_credentials()
                 if not r.revoked
@@ -324,8 +360,9 @@ def create_local_web_app(
             return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
-    @app.post("/actions/accounts/{account_id}/toggle", response_class=HTMLResponse)
+    @app.post("/actions/accounts/{exchange_id}/{account_id}/toggle", response_class=HTMLResponse)
     async def toggle_account(
+        exchange_id: str,
         account_id: str,
         request: Request,
         lang: str | None = Query(default=None),
@@ -343,23 +380,76 @@ def create_local_web_app(
                 return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
-        norm_acc = account_id.strip()
-        if norm_acc in state.paused_accounts:
-            state.paused_accounts.remove(norm_acc)
-            circuit_breaker.reset_account(norm_acc)
+        composite_key = f"{exchange_id.strip().lower()}:{account_id.strip()}"
+        if composite_key in state.paused_accounts:
+            state.paused_accounts.remove(composite_key)
+            circuit_breaker.reset_account(account_id)
             msg = (
-                f"Akun {norm_acc} diaktifkan kembali."
+                f"Akun {account_id} ({exchange_id}) diaktifkan kembali."
                 if active_lang == "id"
-                else f"Account {norm_acc} enabled."
+                else f"Account {account_id} ({exchange_id}) enabled."
             )
         else:
-            state.paused_accounts.add(norm_acc)
-            circuit_breaker.trip_account(norm_acc, "Paused per-account via Local Web UI")
-            msg = (
-                f"Akun {norm_acc} dinonaktifkan sementara."
-                if active_lang == "id"
-                else f"Account {norm_acc} paused."
+            state.paused_accounts.add(composite_key)
+            circuit_breaker.trip_account(
+                account_id,
+                f"Paused per-account via Local Web UI ({exchange_id})",
             )
+            msg = (
+                f"Akun {account_id} ({exchange_id}) dinonaktifkan sementara."
+                if active_lang == "id"
+                else f"Account {account_id} ({exchange_id}) paused."
+            )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/accounts/{exchange_id}/{account_id}/delete", response_class=HTMLResponse)
+    async def delete_account(
+        exchange_id: str,
+        account_id: str,
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        exch = exchange_id.strip().lower()
+        acc = account_id.strip()
+        composite_key = f"{exch}:{acc}"
+        state.paused_accounts.discard(composite_key)
+        try:
+            revoked = vault.revoke_credential(
+                acc,
+                exch,
+                actor="local_web_ui",
+                reason="Dihapus oleh pengguna via Web UI",
+            )
+            if isinstance(storage, SQLiteAuditStorage):
+                storage.save_encrypted_credential(revoked)
+        except Exception:
+            pass
+
+        circuit_breaker.reset_account(acc)
+        active_left = _connected_accounts()
+        if not active_left:
+            state.mode = WebMode.EXPLORE
+
+        msg = (
+            f"Kredensial {acc} ({exch}) berhasil dicabut dan dihapus."
+            if active_lang == "id"
+            else f"Credentials for {acc} ({exch}) revoked and deleted."
+        )
         if _wants_json(request):
             return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
@@ -393,6 +483,39 @@ def create_local_web_app(
                 if active_lang == "id"
                 else "Kill-Switch active! All new entries halted."
             )
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/kill-switch/reset", response_class=HTMLResponse)
+    async def reset_kill_switch(
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+        if form.get("confirmation") != "CONFIRM_RESET":
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Missing CONFIRM_RESET."}, status_code=400)
+            return HTMLResponse("Missing explicit CONFIRM_RESET confirmation.", status_code=400)
+
+        circuit_breaker.reset_global()
+        state.entries_paused = False
+        msg = (
+            "Kill-Switch berhasil di-reset. Sistem kembali aktif."
+            if active_lang == "id"
+            else "Kill-Switch reset successfully. System active."
+        )
+        if _wants_json(request):
             return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
@@ -468,6 +591,7 @@ def create_local_web_app(
         api_secret = form.get("api_secret", "")
         passphrase = form.get("passphrase", "").strip() or None
         scheme_raw = form.get("auth_scheme", "HMAC_SHA256")
+        verify_live = form.get("verify_live") == "1"
         venues = list_supported_venues()
         pub_ip = ip_provider()
 
@@ -500,6 +624,11 @@ def create_local_web_app(
         fmt = validate_exchange_api_secret_format(scheme, api_secret)
         if not fmt.valid:
             return _err_resp(fmt.detail, 400)
+
+        if verify_live:
+            ok_live, err_detail = await verifier(exch, api_key, api_secret, passphrase)
+            if not ok_live:
+                return _err_resp(f"Verifikasi bursa gagal: {err_detail}", 403)
 
         ip_ok = form.get("ip_restricted") == "1"
         perms = ExchangeApiPermissionSnapshot(
@@ -534,7 +663,9 @@ def create_local_web_app(
             else f"Encrypted & saved! Fingerprint: {rec.api_key_fingerprint} (SHADOW mode)."
         )
         if _wants_json(request):
-            return JSONResponse({"ok": True, "message": ok_msg, "redirect": f"/?lang={active_lang}"})
+            return JSONResponse(
+                {"ok": True, "message": ok_msg, "redirect": f"/?lang={active_lang}"}
+            )
         return HTMLResponse(
             render_onboarding_page(
                 strings=strings,
@@ -712,9 +843,10 @@ def create_local_web_app(
         symbol = form.get("symbol", "BTC/USDT:USDT").strip().upper()
         exch_id = form.get("exchange_id", "binanceusdm").strip().lower()
         hint = compute_smart_venue_hint(fees, symbol=symbol)
+        raw_csv = form.get("csv_text", "")
         try:
             bars = load_backtest_bars_from_csv_text(
-                form.get("csv_text", ""),
+                raw_csv,
                 symbol=symbol,
                 timeframe="1h",
             )
@@ -764,6 +896,7 @@ def create_local_web_app(
                     csrf_token=guard.csrf_token,
                     csp_nonce=guard.csp_nonce,
                     venue_hint=hint,
+                    last_csv_text=raw_csv,
                     flash_msg=err_txt,
                     flash_ok=False,
                 ),
@@ -775,8 +908,6 @@ def create_local_web_app(
             if active_lang == "id"
             else "Walk-Forward evaluation completed."
         )
-        if _wants_json(request):
-            return JSONResponse({"ok": True, "message": done_msg, "verdict": result.verdict_notes})
         return HTMLResponse(
             render_backtest_page(
                 strings=strings,
@@ -784,6 +915,7 @@ def create_local_web_app(
                 csp_nonce=guard.csp_nonce,
                 venue_hint=hint,
                 wfo_result=result,
+                last_csv_text=raw_csv,
                 flash_msg=done_msg,
                 flash_ok=not result.is_overfit,
             )

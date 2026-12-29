@@ -130,6 +130,22 @@ def render_dashboard_page(
     pause_action = "/actions/resume" if entries_paused else "/actions/pause"
     pause_label = strings.resume_entries_button if entries_paused else strings.pause_entries_button
 
+    reset_kill_html = ""
+    if global_tripped:
+        reset_lbl = "Reset Kill-Switch" if is_id else "Reset Kill-Switch"
+        reset_conf = (
+            "Reset Kill-Switch dan izinkan entry baru?"
+            if is_id
+            else "Reset Kill-Switch and allow new entries?"
+        )
+        reset_kill_html = (
+            f"<form method='post' action='/actions/kill-switch/reset?lang={lang}' "
+            f"data-ajax='true' data-confirm='{escape(reset_conf)}'>"
+            f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+            "<input type='hidden' name='confirmation' value='CONFIRM_RESET'>"
+            f"<button type='submit' class='btn-ok'>{reset_lbl}</button></form>"
+        )
+
     stats_line = (
         f"Order entry aktif: <strong>{active_entry_orders}</strong> | "
         f"Posisi terbuka: <strong>{open_positions_count}</strong> | "
@@ -138,6 +154,13 @@ def render_dashboard_page(
         else f"Active entry orders: <strong>{active_entry_orders}</strong> | "
         f"Open positions: <strong>{open_positions_count}</strong> | "
         f"Recorded executions: <strong>{audit_counts.get('execution_telemetry', 0)}</strong>"
+    )
+    mode_hint = (
+        "Catatan: Mode SHADOW/UI hanya memantau & simulasi; eksekusi uang nyata "
+        "berjalan lewat runner akun atau sesi live terkonfirmasi."
+        if is_id
+        else "Note: SHADOW/UI mode monitors & simulates safely; real-money order loops "
+        "require an active confirmed live session runner."
     )
 
     stepper_html = ""
@@ -155,7 +178,6 @@ def render_dashboard_page(
 
     th_acc = "Akun" if is_id else "Account"
     th_ex = "Bursa" if is_id else "Exchange"
-    th_st = "Status"
     th_act = "Kontrol" if is_id else "Control"
     acc_rows_list: list[str] = []
     for acc, exch, fp, is_acc_paused in connected_accounts:
@@ -170,22 +192,33 @@ def render_dashboard_page(
             if is_acc_paused
             else ("Matikan" if is_id else "Pause")
         )
+        del_txt = "Hapus" if is_id else "Delete"
+        del_conf = (
+            f"Cabut & hapus API {acc} ({exch})?"
+            if is_id
+            else f"Revoke and delete API {acc} ({exch})?"
+        )
+        tog_url = f"/actions/accounts/{escape(exch)}/{escape(acc)}/toggle?lang={lang}"
+        del_url = f"/actions/accounts/{escape(exch)}/{escape(acc)}/delete?lang={lang}"
         acc_rows_list.append(
             f"<tr><td>{escape(acc)}</td><td>{escape(exch)}</td>"
             f"<td><code>{escape(fp)}</code></td><td>{acc_badge}</td>"
-            f"<td><form method='post' action='/actions/accounts/{escape(acc)}/toggle?lang={lang}' "
-            "data-ajax='true' style='margin:0'>"
+            "<td><div style='display:flex;gap:6px;flex-wrap:wrap'>"
+            f"<form method='post' action='{tog_url}' data-ajax='true' style='margin:0'>"
             f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
-            f"<button type='submit' class='btn-sm {btn_cls}'>{btn_txt}</button></form></td></tr>"
+            f"<button type='submit' class='btn-sm {btn_cls}'>{btn_txt}</button></form>"
+            f"<form method='post' action='{del_url}' data-ajax='true' "
+            f"data-confirm='{escape(del_conf)}' style='margin:0'>"
+            f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+            f"<button type='submit' class='btn-sm btn-danger'>{del_txt}</button></form>"
+            "</div></td></tr>"
         )
     acc_rows = "".join(acc_rows_list) or (
         f"<tr><td colspan='5'>{escape(strings.no_accounts_msg)}</td></tr>"
     )
 
     pos_title = "Posisi / Trade Aktif" if is_id else "Open Trades / Positions"
-    pos_empty = (
-        "Belum ada posisi terbuka saat ini." if is_id else "No open trades at the moment."
-    )
+    pos_empty = "Belum ada posisi terbuka saat ini." if is_id else "No open trades at the moment."
     pos_rows = "".join(
         f"<tr><td>{escape(sym)}</td><td>{escape(side)}</td><td>{escape(qty)}</td>"
         f"<td>${escape(entry)}</td><td><span class='badge ok'>{escape(sl_info)}</span></td></tr>"
@@ -193,9 +226,7 @@ def render_dashboard_page(
     ) or f"<tr><td colspan='5'>{pos_empty}</td></tr>"
 
     hist_title = "Riwayat Trade / Eksekusi Terbaru" if is_id else "Recent Trade History"
-    hist_empty = (
-        "Belum ada riwayat trade tercatat." if is_id else "No recorded trades yet."
-    )
+    hist_empty = "Belum ada riwayat trade tercatat." if is_id else "No recorded trades yet."
     hist_rows = "".join(
         f"<tr><td>{escape(t.recorded_at.strftime('%Y-%m-%d %H:%M'))}</td>"
         f"<td>{escape(t.account_id)}</td><td>{escape(t.symbol)}</td>"
@@ -227,18 +258,19 @@ def render_dashboard_page(
         f"<div class='card'><div class='badge {safe_cls}'>{escape(safe_title)}</div>"
         f" <span class='badge info'>{escape(mode_label)}</span> {status_badge}"
         f"<p>{stats_line}</p><p>{escape(selected_risk_summary)}</p>"
+        f"<p class='hint'>{mode_hint}</p>"
         "<div style='display:flex;gap:10px;flex-wrap:wrap'>"
         f"<form method='post' action='{pause_action}?lang={lang}' data-ajax='true'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
         f"<button type='submit' class='btn-warn'>{escape(pause_label)}</button></form>"
         "<button type='button' id='btn-open-kill-modal' class='btn-danger'>"
-        f"{escape(strings.kill_switch_button)}</button></div></div>"
+        f"{escape(strings.kill_switch_button)}</button>{reset_kill_html}</div></div>"
         f"{stepper_html}"
         f"<div class='card'><h3>{escape(strings.connected_accounts_title)} "
         f"{_tooltip(strings.connected_accounts_tip)}</h3>"
         "<div class='table-scroll'><table><thead><tr>"
         f"<th>{th_acc}</th><th>{th_ex}</th><th>Fingerprint</th>"
-        f"<th>{th_st}</th><th>{th_act}</th></tr></thead>"
+        f"<th>Status</th><th>{th_act}</th></tr></thead>"
         f"<tbody>{acc_rows}</tbody></table></div></div>"
         f"<div class='card'><h3>{pos_title}</h3>"
         "<div class='table-scroll'><table><thead><tr>"
@@ -324,10 +356,15 @@ def render_onboarding_page(
     title = "Hubungkan Bursa (3 Langkah Aman)" if is_id else "Connect Exchange (3 Safe Steps)"
     ip_lbl = "IPv4 Publik Laptop Saat Ini:" if is_id else "Current Laptop Public IPv4:"
     lbl_ex = "1. Pilih Bursa" if is_id else "1. Select Exchange"
-    lbl_acc = "2. Nama Akun Lokal" if is_id else "2. Local Account Name"
+    lbl_acc = "2. Nama Akun Lokal (unik per bursa)" if is_id else "2. Local Account Name"
     lbl_auth = "3. Skema Kunci" if is_id else "3. Key Auth Type"
     lbl_sec = "API Secret / Private Key"
     lbl_pass = "Passphrase API (Wajib untuk OKX)" if is_id else "API Passphrase (Required for OKX)"
+    lbl_verify = (
+        "Verifikasi kunci asli ke server bursa (tolak key palsu)"
+        if is_id
+        else "Verify real key against exchange API (reject dummy keys)"
+    )
     btn_save = "Validasi & Simpan Terenkripsi" if is_id else "Validate & Save Encrypted"
     btn_exp = "Coba Dulu Tanpa API Key (Mode Jelajah)" if is_id else "Try Without API Key (Explore)"
     pass_display = "block" if active_venue.requires_passphrase else "none"
@@ -360,6 +397,8 @@ def render_onboarding_page(
         f"<div id='onboarding-passphrase-wrap' style='display:{pass_display}'>"
         f"<label>{lbl_pass}</label>"
         "<input type='password' name='passphrase' autocomplete='off'></div>"
+        "<label class='check-row'><input type='checkbox' name='verify_live' value='1' checked> "
+        f"<span>{lbl_verify}</span></label>"
         "<label class='check-row'><input type='checkbox' name='can_read' value='1' checked> "
         f"{'Izin Read aktif' if is_id else 'Read permission enabled'}</label>"
         "<label class='check-row'>"
@@ -560,17 +599,32 @@ def render_explore_page(
         else "Explore Mode is a safe sandbox to learn Dandelion Trade Core with zero API keys "
         "and zero financial risk. Everything runs on explicit math — no generative AI."
     )
+    m1_t = "Belajar & Simulasi" if is_id else "Learn & Simulate"
+    m1_d = (
+        "Tidak butuh API key. Uji kalkulator risiko & Backtest Lab."
+        if is_id
+        else "No key needed. Test risk calculator & Backtest Lab."
+    )
+    m2_t = "Simulasi Data Live" if is_id else "Live-Data Simulation"
+    m2_d = (
+        "Membaca harga nyata tanpa mengirim order uang sungguhan."
+        if is_id
+        else "Reads live prices without sending real-money orders."
+    )
+    m3_t = "Eksekusi Terproteksi" if is_id else "Protected Live Trading"
+    m3_d = (
+        "Order limit + Stop-Loss otomatis di server bursa & tombol darurat."
+        if is_id
+        else "Limit orders + exchange Stop-Loss & emergency kill-switch."
+    )
     modes_html = (
         "<div class='grid'>"
-        "<div class='card'><span class='badge info'>1. EXPLORE</span>"
-        f"<h4>{'Belajar & Simulasi' if is_id else 'Learn & Simulate'}</h4>"
-        f"<p>{'Tidak butuh API key. Uji kalkulator risiko & Backtest Lab.' if is_id else 'No key needed. Test risk calculator & Backtest Lab.'}</p></div>"
-        "<div class='card'><span class='badge warn'>2. SHADOW</span>"
-        f"<h4>{'Simulasi Data Live' if is_id else 'Live-Data Simulation'}</h4>"
-        f"<p>{'Membaca harga nyata tanpa mengirim order uang sungguhan.' if is_id else 'Reads live prices without sending real-money orders.'}</p></div>"
-        "<div class='card'><span class='badge ok'>3. LIVE</span>"
-        f"<h4>{'Eksekusi Terproteksi' if is_id else 'Protected Live Trading'}</h4>"
-        f"<p>{'Order limit + Stop-Loss otomatis di server bursa & tombol darurat.' if is_id else 'Limit orders + exchange Stop-Loss & emergency kill-switch.'}</p></div>"
+        f"<div class='card'><span class='badge info'>1. EXPLORE</span>"
+        f"<h4>{m1_t}</h4><p>{m1_d}</p></div>"
+        f"<div class='card'><span class='badge warn'>2. SHADOW</span>"
+        f"<h4>{m2_t}</h4><p>{m2_d}</p></div>"
+        f"<div class='card'><span class='badge ok'>3. LIVE</span>"
+        f"<h4>{m3_t}</h4><p>{m3_d}</p></div>"
         "</div>"
     )
     cards = "".join(
