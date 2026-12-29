@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SUPPORTED_UI_LANGS: tuple[str, ...] = ("id", "en")
 _MAX_UI_RISK_PCT = Decimal("0.02")
-_MAX_UI_LEVERAGE = Decimal(10)
+_MAX_UI_LEVERAGE = Decimal(25)
 _CAUTION_LEVERAGE = Decimal(3)
 _CONFIRM_LEVERAGE = Decimal(5)
 
@@ -66,8 +66,8 @@ _PRESETS: dict[RiskPresetId, RiskPresetSpec] = {
         preset_id=RiskPresetId.CUSTOM_ADVANCED,
         label_id="Kustom (Lanjutan)",
         label_en="Custom (Advanced)",
-        description_id="Atur manual hingga batas aman UI (2%/trade, maks 10x leverage).",
-        description_en="Customize manually up to safe UI limits (2%/trade, max 10x leverage).",
+        description_id="Atur manual hingga batas aman UI (2%/trade, maks 25x leverage).",
+        description_en="Customize manually up to UI limits (2%/trade, max 25x leverage).",
         risk_per_trade_pct=Decimal("0.01"),
         max_leverage=Decimal(5),
         maker_first=True,
@@ -99,6 +99,7 @@ class RiskPreviewResult(BaseModel):
     max_loss_usdt: Decimal
     max_loss_idr: Decimal
     max_notional_usdt: Decimal
+    approx_liq_move_pct: Decimal
     warning_level: RiskWarningLevel
     requires_explicit_confirmation: bool
     human_summary_id: str
@@ -144,25 +145,41 @@ def compute_human_risk_preview(
         Decimal("0.01"),
         rounding=ROUND_HALF_UP,
     )
+    approx_liq_pct = (Decimal(100) / max_leverage).quantize(
+        Decimal("0.1"),
+        rounding=ROUND_HALF_UP,
+    )
 
     if max_leverage > _CONFIRM_LEVERAGE:
         warning = RiskWarningLevel.HIGH_LEVERAGE_CONFIRM_REQUIRED
         needs_confirm = True
+        warn_id = (
+            f" | PERINGATAN TINGGI: leverage {max_leverage}x "
+            f"(gerak ~{approx_liq_pct}% bisa likuidasi!)"
+        )
+        warn_en = (
+            f" | HIGH RISK: {max_leverage}x leverage "
+            f"(~{approx_liq_pct}% move risks liquidation!)"
+        )
     elif max_leverage > _CAUTION_LEVERAGE:
         warning = RiskWarningLevel.CAUTION
         needs_confirm = False
+        warn_id = f" | Hati-hati: leverage > 3x (estimasi jarak likuidasi ~{approx_liq_pct}%)."
+        warn_en = f" | Caution: leverage > 3x (approx. liquidation distance ~{approx_liq_pct}%)."
     else:
         warning = RiskWarningLevel.SAFE
         needs_confirm = False
+        warn_id = ""
+        warn_en = ""
 
     idr_formatted = f"{int(max_loss_idr):,}".replace(",", ".")
     summary_id = (
         f"Jika Stop-Loss tersentuh, perkiraan rugi maksimal "
-        f"${max_loss_usdt} (~Rp{idr_formatted}, {pct_display}% dari modal)."
+        f"${max_loss_usdt} (~Rp{idr_formatted}, {pct_display}% dari modal).{warn_id}"
     )
     summary_en = (
         f"If Stop-Loss hits, estimated max loss is "
-        f"${max_loss_usdt} (~Rp{idr_formatted}, {pct_display}% of equity)."
+        f"${max_loss_usdt} (~Rp{idr_formatted}, {pct_display}% of equity).{warn_en}"
     )
 
     return RiskPreviewResult(
@@ -173,6 +190,7 @@ def compute_human_risk_preview(
         max_loss_usdt=max_loss_usdt,
         max_loss_idr=max_loss_idr,
         max_notional_usdt=max_notional_usdt,
+        approx_liq_move_pct=approx_liq_pct,
         warning_level=warning,
         requires_explicit_confirmation=needs_confirm,
         human_summary_id=summary_id,
@@ -181,7 +199,7 @@ def compute_human_risk_preview(
 
 
 class UIStrings(BaseModel):
-    """Lightweight bilingual label bundle (Indonesian & English) for Local Web UI."""
+    """Complete bilingual label bundle (Indonesian & English) for Local Web UI."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -190,6 +208,7 @@ class UIStrings(BaseModel):
     nav_onboarding: str
     nav_risk: str
     nav_fees: str
+    nav_backtest: str
     nav_explore: str
     safe_close_title: str
     unsafe_close_title: str
@@ -199,6 +218,21 @@ class UIStrings(BaseModel):
     pause_entries_button: str
     resume_entries_button: str
     kill_switch_button: str
+    kill_modal_title: str
+    kill_modal_body: str
+    kill_modal_confirm: str
+    cancel_label: str
+    status_normal: str
+    status_tripped: str
+    connected_accounts_title: str
+    connected_accounts_tip: str
+    no_accounts_msg: str
+    starter_title: str
+    starter_step_1: str
+    starter_step_2: str
+    starter_step_3: str
+    copy_ip_btn: str
+    copied_label: str
 
 
 _STRINGS: dict[str, UIStrings] = {
@@ -208,15 +242,37 @@ _STRINGS: dict[str, UIStrings] = {
         nav_onboarding="Hubungkan Bursa",
         nav_risk="Kalkulator Risiko",
         nav_fees="Biaya Platform",
+        nav_backtest="Lab Backtest",
         nav_explore="Mode Jelajah",
         safe_close_title="AMAN UNTUK TUTUP LAPTOP",
         unsafe_close_title="JANGAN TUTUP LAPTOP — ADA ORDER ENTRY AKTIF",
         mode_explore_label="JELAJAH (TANPA API KEY)",
         mode_shadow_label="SIMULASI LIVE (SHADOW)",
         mode_live_label="AKUN NYATA (LIVE)",
-        pause_entries_button="Jeda Entry Baru",
+        pause_entries_button="Jeda Semua Entry",
         resume_entries_button="Lanjutkan Entry",
         kill_switch_button="Tombol Darurat (Kill-Switch)",
+        kill_modal_title="Aktifkan Tombol Darurat (Kill-Switch)?",
+        kill_modal_body=(
+            "Sistem akan langsung menghentikan semua pembukaan posisi baru di seluruh akun. "
+            "Order Stop-Loss yang sudah ada di bursa tetap aktif melindungi posisi terbuka."
+        ),
+        kill_modal_confirm="Ya, Hentikan Semua Entry Sekarang",
+        cancel_label="Batal",
+        status_normal="BERJALAN",
+        status_tripped="KILL-SWITCH AKTIF",
+        connected_accounts_title="Akun Bursa Terhubung",
+        connected_accounts_tip=(
+            "API Key Anda dienkripsi dengan AES-256-GCM dan tidak pernah disimpan "
+            "sebagai teks biasa (Zero Plaintext)."
+        ),
+        no_accounts_msg="Belum ada API key terhubung (berjalan aman di Mode Jelajah).",
+        starter_title="Mulai dalam 3 Langkah Mudah",
+        starter_step_1="1. Simulasi Risiko — Hitung batas rugi aman dalam USDT & Rupiah.",
+        starter_step_2="2. Uji Coba Backtest — Uji strategi pakai Data Contoh CSV.",
+        starter_step_3="3. Hubungkan Bursa — Daftarkan API key read/trade ber-IP Whitelist.",
+        copy_ip_btn="Salin IP",
+        copied_label="Tersalin!",
     ),
     "en": UIStrings(
         lang="en",
@@ -224,15 +280,36 @@ _STRINGS: dict[str, UIStrings] = {
         nav_onboarding="Connect Exchange",
         nav_risk="Risk Calculator",
         nav_fees="Platform Fees",
+        nav_backtest="Backtest Lab",
         nav_explore="Explore Mode",
         safe_close_title="SAFE TO CLOSE LAPTOP",
         unsafe_close_title="DO NOT CLOSE — ACTIVE ENTRY ORDERS",
         mode_explore_label="EXPLORE (NO API KEY)",
         mode_shadow_label="LIVE SIMULATION (SHADOW)",
         mode_live_label="REAL ACCOUNT (LIVE)",
-        pause_entries_button="Pause New Entries",
+        pause_entries_button="Pause All Entries",
         resume_entries_button="Resume Entries",
         kill_switch_button="Emergency Kill-Switch",
+        kill_modal_title="Activate Emergency Kill-Switch?",
+        kill_modal_body=(
+            "This immediately blocks all new entry orders across every connected account. "
+            "Existing exchange Stop-Loss orders remain active to protect open positions."
+        ),
+        kill_modal_confirm="Yes, Stop All New Entries Now",
+        cancel_label="Cancel",
+        status_normal="RUNNING",
+        status_tripped="KILL-SWITCH ACTIVE",
+        connected_accounts_title="Connected Exchange Accounts",
+        connected_accounts_tip=(
+            "Your API Keys are encrypted with AES-256-GCM and are never stored as plaintext."
+        ),
+        no_accounts_msg="No API keys connected yet (running safely in Explore Mode).",
+        starter_title="Get Started in 3 Easy Steps",
+        starter_step_1="1. Risk Calculator — Preview your max loss per trade in USDT & IDR.",
+        starter_step_2="2. Backtest Lab — Validate strategy using Sample CSV data.",
+        starter_step_3="3. Connect Exchange — Add a read/trade API key with IP Whitelist.",
+        copy_ip_btn="Copy IP",
+        copied_label="Copied!",
     ),
 }
 

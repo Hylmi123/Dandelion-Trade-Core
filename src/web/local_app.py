@@ -5,7 +5,7 @@ from enum import Enum
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.adapters.futures_models import InstrumentMetadata
@@ -31,6 +31,7 @@ from src.storage.sqlite_store import SQLiteAuditStorage
 from src.version import APP_VERSION
 from src.web.backtest_views import compute_smart_venue_hint, render_backtest_page
 from src.web.risk_presets import (
+    SUPPORTED_UI_LANGS,
     RiskPreviewResult,
     compute_human_risk_preview,
     get_ui_strings,
@@ -53,6 +54,7 @@ from src.web.templates import (
 ClockFn = Callable[[], datetime]
 PublicIpProviderFn = Callable[[], str]
 _SESSION_COOKIE_NAME = "dtc_local_session"
+_LANG_COOKIE_NAME = "dtc_lang"
 
 
 def _utc_now() -> datetime:
@@ -84,19 +86,27 @@ class LocalDashboardState(BaseModel):
     active_entry_orders: int = 0
     open_positions_count: int = 0
     entries_paused: bool = False
+    paused_accounts: set[str] = Field(default_factory=set)
+    open_positions: list[tuple[str, str, str, str, str]] = Field(default_factory=list)
     equity_usdt: Decimal = Decimal(100)
     risk_per_trade_pct: Decimal = Decimal("0.005")
     max_leverage: Decimal = Decimal(3)
 
 
 def _default_public_ip() -> str:
-    return "127.0.0.1 (cek manual bila di balik NAT)"
+    return "127.0.0.1"
 
 
 async def _parse_urlencoded_body(request: Request) -> dict[str, str]:
     raw = (await request.body()).decode("utf-8", errors="replace")
     parsed = parse_qs(raw, keep_blank_values=True)
     return {key: vals[0] for key, vals in parsed.items() if vals}
+
+
+def _wants_json(request: Request) -> bool:
+    accept = request.headers.get("accept", "").lower()
+    xhr = request.headers.get("x-requested-with", "").lower()
+    return "application/json" in accept or xhr == "fetch"
 
 
 def create_local_web_app(
@@ -131,21 +141,23 @@ def create_local_web_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        if not is_allowed_local_host(request.headers.get("host")):
+        host_hdr = request.headers.get("host")
+        if not is_allowed_local_host(host_hdr):
             return HTMLResponse(
                 content="<h1>403 Forbidden: Localhost access only.</h1>",
                 status_code=403,
             )
         if request.method in ("POST", "PUT", "DELETE") and not guard.is_same_origin(
-            request.headers.get("origin")
+            request.headers.get("origin"),
+            host_header=host_hdr,
+            referer_header=request.headers.get("referer"),
         ):
-            return HTMLResponse(
-                content="<h1>403 Forbidden: Invalid Origin.</h1>",
-                status_code=403,
-            )
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid Origin."}, status_code=403)
+            return HTMLResponse("<h1>403 Forbidden: Invalid Origin.</h1>", status_code=403)
 
         response = await call_next(request)
-        for header_name, header_val in build_security_headers().items():
+        for header_name, header_val in build_security_headers(script_nonce=guard.csp_nonce).items():
             response.headers[header_name] = header_val
         return response
 
@@ -161,8 +173,22 @@ def create_local_web_app(
             or guard.verify_session_token(header_tok)
         )
 
-    def _check_csrf(form: dict[str, str]) -> bool:
-        return guard.verify_csrf_token(form.get("csrf_token"))
+    def _resolve_lang(request: Request, query_lang: str | None) -> tuple[str, bool]:
+        if query_lang is not None and query_lang.strip().lower() in SUPPORTED_UI_LANGS:
+            return query_lang.strip().lower(), True
+        cookie_lang = (request.cookies.get(_LANG_COOKIE_NAME) or "").strip().lower()
+        if cookie_lang in SUPPORTED_UI_LANGS:
+            return cookie_lang, False
+        return cfg.default_lang, False
+
+    def _apply_lang_cookie(resp: Response, lang: str, explicit: bool) -> Response:
+        if explicit:
+            resp.set_cookie(key=_LANG_COOKIE_NAME, value=lang, samesite="lax")
+        return resp
+
+    def _check_csrf(request: Request, form: dict[str, str]) -> bool:
+        candidate = request.headers.get("X-CSRF-Token") or form.get("csrf_token")
+        return guard.verify_csrf_token(candidate)
 
     def _current_risk_preview() -> RiskPreviewResult:
         return compute_human_risk_preview(
@@ -172,10 +198,15 @@ def create_local_web_app(
             usd_to_idr_rate=cfg.usd_to_idr_rate,
         )
 
-    def _connected_accounts() -> tuple[tuple[str, str, str], ...]:
+    def _connected_accounts() -> tuple[tuple[str, str, str, bool], ...]:
         if isinstance(storage, SQLiteAuditStorage):
             return tuple(
-                (r.account_id, r.exchange_id, r.api_key_fingerprint)
+                (
+                    r.account_id,
+                    r.exchange_id,
+                    r.api_key_fingerprint,
+                    r.account_id in state.paused_accounts,
+                )
                 for r in storage.load_encrypted_credentials()
                 if not r.revoked
             )
@@ -191,14 +222,19 @@ def create_local_web_app(
 
     @app.post("/session/unlock", response_class=HTMLResponse)
     async def unlock_session(request: Request) -> Response:
+        lang, _ = _resolve_lang(request, request.query_params.get("lang"))
         form = await _parse_urlencoded_body(request)
         if not guard.verify_session_token(form.get("session_token")):
-            strings = get_ui_strings(cfg.default_lang)
+            strings = get_ui_strings(lang)
             return HTMLResponse(
-                render_login_page(strings=strings, error_msg="Token sesi tidak cocok."),
+                render_login_page(
+                    strings=strings,
+                    csp_nonce=guard.csp_nonce,
+                    error_msg="Token sesi tidak cocok.",
+                ),
                 status_code=401,
             )
-        redirect = RedirectResponse(url="/", status_code=303)
+        redirect = RedirectResponse(url=f"/?lang={lang}", status_code=303)
         redirect.set_cookie(
             key=_SESSION_COOKIE_NAME,
             value=guard.session_token,
@@ -208,29 +244,35 @@ def create_local_web_app(
         return redirect
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(
-        request: Request,
-        lang: str = Query(default="id"),
-    ) -> Response:
-        strings = get_ui_strings(lang)
+    def dashboard(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
 
         allowed, _ = circuit_breaker.is_entry_allowed("__web_probe__")
         preview = _current_risk_preview()
         summary = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
+        pos_tuple = tuple(state.open_positions)
+        pos_count = max(state.open_positions_count, len(pos_tuple))
         html = render_dashboard_page(
             strings=strings,
             csrf_token=guard.csrf_token,
+            csp_nonce=guard.csp_nonce,
             mode_label=_mode_label(strings.lang),
             safe_to_close=state.active_entry_orders == 0,
             active_entry_orders=state.active_entry_orders,
-            open_positions_count=state.open_positions_count,
+            open_positions_count=pos_count,
             entries_paused=state.entries_paused,
             global_tripped=not allowed,
             connected_accounts=_connected_accounts(),
             audit_counts=storage.count_summary(),
             selected_risk_summary=summary,
+            open_positions=pos_tuple,
+            recent_trades=storage.list_execution_telemetry(limit=10),
         )
         resp = HTMLResponse(html)
         if guard.verify_session_token(request.query_params.get("token")):
@@ -240,51 +282,134 @@ def create_local_web_app(
                 httponly=True,
                 samesite="strict",
             )
-        return resp
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     @app.post("/actions/pause", response_class=HTMLResponse)
-    async def pause_entries(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    async def pause_entries(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         state.entries_paused = True
+        if _wants_json(request):
+            msg = "Entry baru dijeda." if active_lang == "id" else "New entries paused."
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
     @app.post("/actions/resume", response_class=HTMLResponse)
-    async def resume_entries(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    async def resume_entries(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         state.entries_paused = False
+        if _wants_json(request):
+            msg = "Entry dilanjutkan." if active_lang == "id" else "Entries resumed."
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/accounts/{account_id}/toggle", response_class=HTMLResponse)
+    async def toggle_account(
+        account_id: str,
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        norm_acc = account_id.strip()
+        if norm_acc in state.paused_accounts:
+            state.paused_accounts.remove(norm_acc)
+            circuit_breaker.reset_account(norm_acc)
+            msg = (
+                f"Akun {norm_acc} diaktifkan kembali."
+                if active_lang == "id"
+                else f"Account {norm_acc} enabled."
+            )
+        else:
+            state.paused_accounts.add(norm_acc)
+            circuit_breaker.trip_account(norm_acc, "Paused per-account via Local Web UI")
+            msg = (
+                f"Akun {norm_acc} dinonaktifkan sementara."
+                if active_lang == "id"
+                else f"Account {norm_acc} paused."
+            )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
     @app.post("/actions/kill-switch", response_class=HTMLResponse)
-    async def trigger_kill_switch(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    async def trigger_kill_switch(
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         if form.get("confirmation") != "CONFIRM_KILL":
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Missing CONFIRM_KILL."}, status_code=400)
             return HTMLResponse("Missing explicit CONFIRM_KILL confirmation.", status_code=400)
         circuit_breaker.trip_global("Triggered manually via Local Web UI")
         state.entries_paused = True
+        if _wants_json(request):
+            msg = (
+                "Kill-Switch aktif! Semua entry baru dihentikan."
+                if active_lang == "id"
+                else "Kill-Switch active! All new entries halted."
+            )
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
     @app.post("/actions/explore-mode", response_class=HTMLResponse)
-    async def switch_explore_mode(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    async def switch_explore_mode(
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         state.mode = WebMode.EXPLORE
         return RedirectResponse(url=f"/explore?lang={strings.lang}", status_code=303)
@@ -293,36 +418,48 @@ def create_local_web_app(
     def onboarding_page(
         request: Request,
         exchange: str = Query(default="binanceusdm"),
-        lang: str = Query(default="id"),
+        lang: str | None = Query(default=None),
     ) -> Response:
-        strings = get_ui_strings(lang)
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         selected = exchange.strip().lower()
         try:
             get_venue_capability(selected)
         except UnknownVenueDriverError:
             selected = "binanceusdm"
-        return HTMLResponse(
+        resp = HTMLResponse(
             render_onboarding_page(
                 strings=strings,
                 csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
                 venues=list_supported_venues(),
                 selected_exchange=selected,
                 public_ip=ip_provider(),
             )
         )
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     @app.post("/onboarding/validate", response_class=HTMLResponse)
     async def onboarding_validate(
         request: Request,
-        lang: str = Query(default="id"),
+        lang: str | None = Query(default=None),
     ) -> Response:
-        strings = get_ui_strings(lang)
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         exch = form.get("exchange_id", "binanceusdm").strip().lower()
@@ -334,51 +471,35 @@ def create_local_web_app(
         venues = list_supported_venues()
         pub_ip = ip_provider()
 
+        def _err_resp(msg: str, code: int) -> Response:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": msg}, status_code=code)
+            return HTMLResponse(
+                render_onboarding_page(
+                    strings=strings,
+                    csrf_token=guard.csrf_token,
+                    csp_nonce=guard.csp_nonce,
+                    venues=venues,
+                    selected_exchange=exch,
+                    public_ip=pub_ip,
+                    flash_msg=msg,
+                    flash_ok=False,
+                ),
+                status_code=code,
+            )
+
         try:
             profile = get_venue_capability(exch)
             scheme = AuthScheme(scheme_raw)
         except (UnknownVenueDriverError, ValueError) as exc:
-            return HTMLResponse(
-                render_onboarding_page(
-                    strings=strings,
-                    csrf_token=guard.csrf_token,
-                    venues=venues,
-                    selected_exchange="binanceusdm",
-                    public_ip=pub_ip,
-                    flash_msg=str(exc),
-                    flash_ok=False,
-                ),
-                status_code=400,
-            )
+            return _err_resp(str(exc), 400)
 
         if profile.requires_passphrase and passphrase is None:
-            return HTMLResponse(
-                render_onboarding_page(
-                    strings=strings,
-                    csrf_token=guard.csrf_token,
-                    venues=venues,
-                    selected_exchange=exch,
-                    public_ip=pub_ip,
-                    flash_msg=f"Passphrase wajib diisi untuk {profile.display_name}.",
-                    flash_ok=False,
-                ),
-                status_code=400,
-            )
+            return _err_resp(f"Passphrase wajib diisi untuk {profile.display_name}.", 400)
 
         fmt = validate_exchange_api_secret_format(scheme, api_secret)
         if not fmt.valid:
-            return HTMLResponse(
-                render_onboarding_page(
-                    strings=strings,
-                    csrf_token=guard.csrf_token,
-                    venues=venues,
-                    selected_exchange=exch,
-                    public_ip=pub_ip,
-                    flash_msg=fmt.detail,
-                    flash_ok=False,
-                ),
-                status_code=400,
-            )
+            return _err_resp(fmt.detail, 400)
 
         ip_ok = form.get("ip_restricted") == "1"
         perms = ExchangeApiPermissionSnapshot(
@@ -405,63 +526,72 @@ def create_local_web_app(
                 storage.save_encrypted_credential(rec)
             state.mode = WebMode.SHADOW
         except (VaultError, ValueError) as exc:
-            return HTMLResponse(
-                render_onboarding_page(
-                    strings=strings,
-                    csrf_token=guard.csrf_token,
-                    venues=venues,
-                    selected_exchange=exch,
-                    public_ip=pub_ip,
-                    flash_msg=str(exc),
-                    flash_ok=False,
-                ),
-                status_code=403,
-            )
+            return _err_resp(str(exc), 403)
 
+        ok_msg = (
+            f"Berhasil disimpan terenkripsi! Fingerprint: {rec.api_key_fingerprint} (Mode SHADOW)."
+            if active_lang == "id"
+            else f"Encrypted & saved! Fingerprint: {rec.api_key_fingerprint} (SHADOW mode)."
+        )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": ok_msg, "redirect": f"/?lang={active_lang}"})
         return HTMLResponse(
             render_onboarding_page(
                 strings=strings,
                 csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
                 venues=venues,
                 selected_exchange=exch,
                 public_ip=pub_ip,
-                flash_msg=(
-                    f"Berhasil disimpan terenkripsi! Fingerprint: {rec.api_key_fingerprint} "
-                    "(Mode diatur ke SHADOW aman)."
-                ),
+                flash_msg=ok_msg,
                 flash_ok=True,
             )
         )
 
     @app.get("/risk", response_class=HTMLResponse)
-    def risk_page(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    def risk_page(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
-        return HTMLResponse(
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        resp = HTMLResponse(
             render_risk_page(
                 strings=strings,
                 csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
                 presets=list_risk_presets(),
                 preview=_current_risk_preview(),
             )
         )
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     @app.post("/risk/preview", response_class=HTMLResponse)
     async def risk_preview_submit(
         request: Request,
-        lang: str = Query(default="id"),
+        lang: str | None = Query(default=None),
     ) -> Response:
-        strings = get_ui_strings(lang)
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         try:
             equity = Decimal(form.get("equity_usdt", "100").strip())
-            risk_pct = Decimal(form.get("risk_pct", "0.005").strip())
+            if "risk_pct_display" in form and form["risk_pct_display"].strip():
+                risk_pct = Decimal(form["risk_pct_display"].strip()) / Decimal(100)
+            else:
+                risk_pct = Decimal(form.get("risk_pct", "0.005").strip())
             max_lev = Decimal(form.get("max_leverage", "3").strip())
             preview = compute_human_risk_preview(
                 equity_usdt=equity,
@@ -470,10 +600,13 @@ def create_local_web_app(
                 usd_to_idr_rate=cfg.usd_to_idr_rate,
             )
         except (InvalidOperation, ValueError) as exc:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             return HTMLResponse(
                 render_risk_page(
                     strings=strings,
                     csrf_token=guard.csrf_token,
+                    csp_nonce=guard.csp_nonce,
                     presets=list_risk_presets(),
                     preview=_current_risk_preview(),
                     flash_msg=str(exc),
@@ -483,13 +616,21 @@ def create_local_web_app(
             )
 
         if preview.requires_explicit_confirmation and form.get("confirm_high_leverage") != "1":
+            warn_msg = (
+                "Centang konfirmasi sadar risiko untuk leverage di atas 5x."
+                if active_lang == "id"
+                else "Check risk confirmation for leverage above 5x."
+            )
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": warn_msg}, status_code=400)
             return HTMLResponse(
                 render_risk_page(
                     strings=strings,
                     csrf_token=guard.csrf_token,
+                    csp_nonce=guard.csp_nonce,
                     presets=list_risk_presets(),
                     preview=preview,
-                    flash_msg="Centang konfirmasi sadar risiko untuk leverage di atas 5x.",
+                    flash_msg=warn_msg,
                     flash_ok=False,
                 ),
                 status_code=400,
@@ -498,46 +639,74 @@ def create_local_web_app(
         state.equity_usdt = equity
         state.risk_per_trade_pct = risk_pct
         state.max_leverage = max_lev
+        ok_msg = "Pengaturan risiko diperbarui." if active_lang == "id" else "Risk settings updated."
+        summary = preview.human_summary_id if active_lang == "id" else preview.human_summary_en
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": ok_msg, "summary_text": summary})
         return HTMLResponse(
             render_risk_page(
                 strings=strings,
                 csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
                 presets=list_risk_presets(),
                 preview=preview,
-                flash_msg="Pengaturan risiko diperbarui.",
+                flash_msg=ok_msg,
                 flash_ok=True,
             )
         )
 
     @app.get("/fees", response_class=HTMLResponse)
-    def fees_page(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    def fees_page(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         comparisons = fees.compare_execution_venues(
             entry_role=ExecutionRole.MAKER,
             exit_role=ExecutionRole.MAKER,
             only_execution_enabled=False,
         )
-        return HTMLResponse(render_fees_page(strings=strings, comparisons=comparisons))
+        resp = HTMLResponse(
+            render_fees_page(strings=strings, csp_nonce=guard.csp_nonce, comparisons=comparisons)
+        )
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     @app.get("/backtest", response_class=HTMLResponse)
-    def backtest_page(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    def backtest_page(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         hint = compute_smart_venue_hint(fees)
-        return HTMLResponse(
-            render_backtest_page(strings=strings, csrf_token=guard.csrf_token, venue_hint=hint)
+        resp = HTMLResponse(
+            render_backtest_page(
+                strings=strings,
+                csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
+                venue_hint=hint,
+            )
         )
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     @app.post("/backtest/run", response_class=HTMLResponse)
-    async def backtest_run(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    async def backtest_run(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
         form = await _parse_urlencoded_body(request)
-        if not _check_csrf(form):
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         symbol = form.get("symbol", "BTC/USDT:USDT").strip().upper()
@@ -586,33 +755,56 @@ def create_local_web_app(
                 ),
             )
         except (ValueError, TypeError, KeyError) as exc:
+            err_txt = f"Backtest error: {exc}"
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": err_txt}, status_code=400)
             return HTMLResponse(
                 render_backtest_page(
                     strings=strings,
                     csrf_token=guard.csrf_token,
+                    csp_nonce=guard.csp_nonce,
                     venue_hint=hint,
-                    flash_msg=f"Backtest gagal dijalankan: {exc}",
+                    flash_msg=err_txt,
                     flash_ok=False,
                 ),
                 status_code=400,
             )
 
+        done_msg = (
+            "Evaluasi Walk-Forward selesai."
+            if active_lang == "id"
+            else "Walk-Forward evaluation completed."
+        )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": done_msg, "verdict": result.verdict_notes})
         return HTMLResponse(
             render_backtest_page(
                 strings=strings,
                 csrf_token=guard.csrf_token,
+                csp_nonce=guard.csp_nonce,
                 venue_hint=hint,
                 wfo_result=result,
-                flash_msg="Evaluasi Walk-Forward selesai.",
+                flash_msg=done_msg,
                 flash_ok=not result.is_overfit,
             )
         )
 
     @app.get("/explore", response_class=HTMLResponse)
-    def explore_page(request: Request, lang: str = Query(default="id")) -> Response:
-        strings = get_ui_strings(lang)
+    def explore_page(request: Request, lang: str | None = Query(default=None)) -> Response:
+        active_lang, explicit = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
         if not _is_authenticated(request):
-            return HTMLResponse(render_login_page(strings=strings), status_code=401)
-        return HTMLResponse(render_explore_page(strings=strings, venues=list_supported_venues()))
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        resp = HTMLResponse(
+            render_explore_page(
+                strings=strings,
+                csp_nonce=guard.csp_nonce,
+                venues=list_supported_venues(),
+            )
+        )
+        return _apply_lang_cookie(resp, active_lang, explicit)
 
     return app
