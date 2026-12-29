@@ -3,6 +3,7 @@ from decimal import Decimal
 from html import escape
 
 from src.adapters.venue_drivers import AuthScheme, VenueCapabilityProfile
+from src.execution.live_models import ExecutionTelemetry
 from src.fees.fee_registry import VenueFeeComparison
 from src.web.risk_presets import RiskPresetSpec, RiskPreviewResult, UIStrings
 from src.web.ui_assets import UI_CSS, UI_JS
@@ -99,13 +100,16 @@ def render_dashboard_page(
     open_positions_count: int,
     entries_paused: bool,
     global_tripped: bool,
-    connected_accounts: tuple[tuple[str, str, str], ...],
+    connected_accounts: tuple[tuple[str, str, str, bool], ...],
     audit_counts: dict[str, int],
     selected_risk_summary: str,
+    open_positions: tuple[tuple[str, str, str, str, str], ...] = (),
+    recent_trades: tuple[ExecutionTelemetry, ...] = (),
     flash_msg: str = "",
     flash_ok: bool = True,
 ) -> str:
     lang = escape(strings.lang)
+    is_id = strings.lang == "id"
     flash = (
         f"<div class='flash {'ok' if flash_ok else 'danger'}'>{escape(flash_msg)}</div>"
         if flash_msg
@@ -113,10 +117,15 @@ def render_dashboard_page(
     )
     safe_cls = "ok" if safe_to_close else "danger"
     safe_title = strings.safe_close_title if safe_to_close else strings.unsafe_close_title
-    breaker_badge = (
-        f"<span class='badge danger'>{escape(strings.status_tripped)}</span>"
-        if global_tripped
-        else f"<span class='badge ok'>{escape(strings.status_normal)}</span>"
+    engine_active = (not global_tripped) and (not entries_paused)
+    status_badge = (
+        f"<span class='badge ok'>{escape(strings.status_normal)}</span>"
+        if engine_active
+        else (
+            f"<span class='badge danger'>{escape(strings.status_tripped)}</span>"
+            if global_tripped
+            else f"<span class='badge warn'>{'DIJEDA' if is_id else 'PAUSED'}</span>"
+        )
     )
     pause_action = "/actions/resume" if entries_paused else "/actions/pause"
     pause_label = strings.resume_entries_button if entries_paused else strings.pause_entries_button
@@ -124,11 +133,11 @@ def render_dashboard_page(
     stats_line = (
         f"Order entry aktif: <strong>{active_entry_orders}</strong> | "
         f"Posisi terbuka: <strong>{open_positions_count}</strong> | "
-        f"Log audit: <strong>{audit_counts.get('execution_telemetry', 0)}</strong> eksekusi"
-        if strings.lang == "id"
+        f"Riwayat eksekusi: <strong>{audit_counts.get('execution_telemetry', 0)}</strong>"
+        if is_id
         else f"Active entry orders: <strong>{active_entry_orders}</strong> | "
         f"Open positions: <strong>{open_positions_count}</strong> | "
-        f"Audit logs: <strong>{audit_counts.get('execution_telemetry', 0)}</strong> fills"
+        f"Recorded executions: <strong>{audit_counts.get('execution_telemetry', 0)}</strong>"
     )
 
     stepper_html = ""
@@ -144,12 +153,60 @@ def render_dashboard_page(
             "</div></div>"
         )
 
-    th_acc = "Akun" if strings.lang == "id" else "Account"
-    th_ex = "Bursa" if strings.lang == "id" else "Exchange"
-    acc_rows = "".join(
-        f"<tr><td>{escape(acc)}</td><td>{escape(exch)}</td><td><code>{escape(fp)}</code></td></tr>"
-        for acc, exch, fp in connected_accounts
-    ) or f"<tr><td colspan='3'>{escape(strings.no_accounts_msg)}</td></tr>"
+    th_acc = "Akun" if is_id else "Account"
+    th_ex = "Bursa" if is_id else "Exchange"
+    th_st = "Status"
+    th_act = "Kontrol" if is_id else "Control"
+    acc_rows_list: list[str] = []
+    for acc, exch, fp, is_acc_paused in connected_accounts:
+        acc_badge = (
+            f"<span class='badge warn'>{'NONAKTIF' if is_id else 'PAUSED'}</span>"
+            if is_acc_paused
+            else f"<span class='badge ok'>{'AKTIF' if is_id else 'ACTIVE'}</span>"
+        )
+        btn_cls = "btn-ok" if is_acc_paused else "btn-warn"
+        btn_txt = (
+            ("Aktifkan" if is_id else "Enable")
+            if is_acc_paused
+            else ("Matikan" if is_id else "Pause")
+        )
+        acc_rows_list.append(
+            f"<tr><td>{escape(acc)}</td><td>{escape(exch)}</td>"
+            f"<td><code>{escape(fp)}</code></td><td>{acc_badge}</td>"
+            f"<td><form method='post' action='/actions/accounts/{escape(acc)}/toggle?lang={lang}' "
+            "data-ajax='true' style='margin:0'>"
+            f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+            f"<button type='submit' class='btn-sm {btn_cls}'>{btn_txt}</button></form></td></tr>"
+        )
+    acc_rows = "".join(acc_rows_list) or (
+        f"<tr><td colspan='5'>{escape(strings.no_accounts_msg)}</td></tr>"
+    )
+
+    pos_title = "Posisi / Trade Aktif" if is_id else "Open Trades / Positions"
+    pos_empty = (
+        "Belum ada posisi terbuka saat ini." if is_id else "No open trades at the moment."
+    )
+    pos_rows = "".join(
+        f"<tr><td>{escape(sym)}</td><td>{escape(side)}</td><td>{escape(qty)}</td>"
+        f"<td>${escape(entry)}</td><td><span class='badge ok'>{escape(sl_info)}</span></td></tr>"
+        for sym, side, qty, entry, sl_info in open_positions
+    ) or f"<tr><td colspan='5'>{pos_empty}</td></tr>"
+
+    hist_title = "Riwayat Trade / Eksekusi Terbaru" if is_id else "Recent Trade History"
+    hist_empty = (
+        "Belum ada riwayat trade tercatat." if is_id else "No recorded trades yet."
+    )
+    hist_rows = "".join(
+        f"<tr><td>{escape(t.recorded_at.strftime('%Y-%m-%d %H:%M'))}</td>"
+        f"<td>{escape(t.account_id)}</td><td>{escape(t.symbol)}</td>"
+        f"<td>{escape(t.side.value)}</td><td>{escape(t.outcome.value)}</td>"
+        f"<td>{t.filled_quantity}</td>"
+        f"<td>{'' if t.avg_fill_price is None else f'${t.avg_fill_price}'}</td>"
+        f"<td>${t.estimated_fee_usdt:.4f}</td>"
+        f"<td><span class='badge {'ok' if t.sl_protected else 'danger'}'>"
+        f"{'YA' if t.sl_protected else 'CEK'}</span></td></tr>"
+        for t in recent_trades
+    ) or f"<tr><td colspan='9'>{hist_empty}</td></tr>"
 
     modal_html = (
         "<div id='dtc-kill-modal' class='modal-bg' role='dialog' aria-modal='true'>"
@@ -168,7 +225,7 @@ def render_dashboard_page(
 
     body = (
         f"<div class='card'><div class='badge {safe_cls}'>{escape(safe_title)}</div>"
-        f" <span class='badge info'>{escape(mode_label)}</span> {breaker_badge}"
+        f" <span class='badge info'>{escape(mode_label)}</span> {status_badge}"
         f"<p>{stats_line}</p><p>{escape(selected_risk_summary)}</p>"
         "<div style='display:flex;gap:10px;flex-wrap:wrap'>"
         f"<form method='post' action='{pause_action}?lang={lang}' data-ajax='true'>"
@@ -179,8 +236,19 @@ def render_dashboard_page(
         f"{stepper_html}"
         f"<div class='card'><h3>{escape(strings.connected_accounts_title)} "
         f"{_tooltip(strings.connected_accounts_tip)}</h3>"
-        f"<table><thead><tr><th>{th_acc}</th><th>{th_ex}</th><th>Fingerprint</th></tr></thead>"
-        f"<tbody>{acc_rows}</tbody></table></div>{modal_html}"
+        "<div class='table-scroll'><table><thead><tr>"
+        f"<th>{th_acc}</th><th>{th_ex}</th><th>Fingerprint</th>"
+        f"<th>{th_st}</th><th>{th_act}</th></tr></thead>"
+        f"<tbody>{acc_rows}</tbody></table></div></div>"
+        f"<div class='card'><h3>{pos_title}</h3>"
+        "<div class='table-scroll'><table><thead><tr>"
+        "<th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Stop-Loss</th>"
+        f"</tr></thead><tbody>{pos_rows}</tbody></table></div></div>"
+        f"<div class='card'><h3>{hist_title}</h3>"
+        "<div class='table-scroll'><table><thead><tr>"
+        "<th>UTC</th><th>Account</th><th>Symbol</th><th>Side</th><th>Outcome</th>"
+        "<th>Filled</th><th>Price</th><th>Fee</th><th>SL</th>"
+        f"</tr></thead><tbody>{hist_rows}</tbody></table></div></div>{modal_html}"
     )
     return _render_layout(
         title=strings.nav_dashboard,
@@ -353,7 +421,11 @@ def render_risk_page(
         )
 
     summary_txt = preview.human_summary_id if is_id else preview.human_summary_en
-    warn_cls = "ok" if preview.warning_level.value == "SAFE" else "warn"
+    warn_cls = (
+        "danger"
+        if preview.warning_level.value == "HIGH_LEVERAGE_CONFIRM_REQUIRED"
+        else ("warn" if preview.warning_level.value == "CAUTION" else "ok")
+    )
     eq_val = escape(str(preview.equity_usdt))
     pct_val = escape(str(preview.risk_pct_display))
     lev_val = escape(str(preview.max_leverage))
@@ -362,11 +434,16 @@ def render_risk_page(
     heading = "Kalkulator Risiko Nyata (USDT & Rupiah)" if is_id else "Risk Calculator (USDT & IDR)"
     lbl_eq = "Modal Sesi (USDT)" if is_id else "Session Equity (USDT)"
     lbl_rp = "Risiko per Trade (%)" if is_id else "Risk per Trade (%)"
-    lbl_lev = "Batas Leverage Maksimum (1 - 10x)" if is_id else "Max Leverage Cap (1 - 10x)"
-    lbl_conf = (
-        "Saya sadar risiko jika memilih leverage di atas 5x"
+    lbl_lev = "Batas Leverage Maksimum (1 - 25x)" if is_id else "Max Leverage Cap (1 - 25x)"
+    lev_note = (
+        "Leverage di atas 3x meningkatkan risiko; di atas 5x wajib centang konfirmasi."
         if is_id
-        else "I understand the risks of leverage above 5x"
+        else "Leverage above 3x increases risk; above 5x requires explicit confirmation."
+    )
+    lbl_conf = (
+        "Saya sadar risiko likuidasi jika memilih leverage di atas 5x"
+        if is_id
+        else "I understand liquidation risk for leverage above 5x"
     )
     btn_txt = "Hitung & Terapkan Risiko" if is_id else "Calculate & Apply Risk"
 
@@ -388,6 +465,15 @@ def render_risk_page(
         "</div>"
         f"<label>{lbl_lev}</label>"
         f"<input id='risk-lev-input' type='text' name='max_leverage' value='{lev_val}' required>"
+        f"<p class='hint'>{lev_note}</p>"
+        "<div class='quick-row'>"
+        "<button type='button' class='btn-sm btn-ghost quick-lev-btn' data-val='2'>2x</button>"
+        "<button type='button' class='btn-sm btn-ghost quick-lev-btn' data-val='3'>3x</button>"
+        "<button type='button' class='btn-sm btn-ghost quick-lev-btn' data-val='5'>5x</button>"
+        "<button type='button' class='btn-sm btn-warn quick-lev-btn' data-val='10'>10x</button>"
+        "<button type='button' class='btn-sm btn-danger quick-lev-btn' data-val='20'>20x</button>"
+        "<button type='button' class='btn-sm btn-danger quick-lev-btn' data-val='25'>25x</button>"
+        "</div>"
         f"<label id='risk-high-lev-wrap' class='check-row' style='display:{high_disp}'>"
         "<input type='checkbox' name='confirm_high_leverage' value='1'> "
         f"<span>{lbl_conf}</span></label><br>"
@@ -440,9 +526,9 @@ def render_fees_page(
     th_rt = f"Total Round-Trip {_tooltip(bps_tip)}"
     body = (
         f"<div class='card'><h2>{heading}</h2><p>{note}</p>"
-        f"<table><thead><tr><th>Platform</th><th>{th_t}</th><th>Entry</th><th>Exit</th>"
-        f"<th>{th_rt}</th><th>Funding</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table></div>"
+        f"<div class='table-scroll'><table><thead><tr><th>Platform</th><th>{th_t}</th>"
+        f"<th>Entry</th><th>Exit</th><th>{th_rt}</th><th>Funding</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div></div>"
     )
     return _render_layout(
         title=strings.nav_fees,
@@ -461,11 +547,37 @@ def render_explore_page(
 ) -> str:
     is_id = strings.lang == "id"
     dev_lbl = "Detail Teknis (Untuk Developer)" if is_id else "Technical Details (For Developers)"
+    intro_title = (
+        "Apa itu Mode Jelajah? (Panduan Pemula)"
+        if is_id
+        else "What is Explore Mode? (Beginner Guide)"
+    )
+    intro_desc = (
+        "Mode Jelajah adalah ruang aman untuk belajar dan mencoba Dandelion Trade Core "
+        "tanpa memasukkan API key dan tanpa risiko kehilangan uang. Semua aturan berjalan "
+        "dengan matematika deterministik — tanpa tebak-tebakan AI generatif."
+        if is_id
+        else "Explore Mode is a safe sandbox to learn Dandelion Trade Core with zero API keys "
+        "and zero financial risk. Everything runs on explicit math — no generative AI."
+    )
+    modes_html = (
+        "<div class='grid'>"
+        "<div class='card'><span class='badge info'>1. EXPLORE</span>"
+        f"<h4>{'Belajar & Simulasi' if is_id else 'Learn & Simulate'}</h4>"
+        f"<p>{'Tidak butuh API key. Uji kalkulator risiko & Backtest Lab.' if is_id else 'No key needed. Test risk calculator & Backtest Lab.'}</p></div>"
+        "<div class='card'><span class='badge warn'>2. SHADOW</span>"
+        f"<h4>{'Simulasi Data Live' if is_id else 'Live-Data Simulation'}</h4>"
+        f"<p>{'Membaca harga nyata tanpa mengirim order uang sungguhan.' if is_id else 'Reads live prices without sending real-money orders.'}</p></div>"
+        "<div class='card'><span class='badge ok'>3. LIVE</span>"
+        f"<h4>{'Eksekusi Terproteksi' if is_id else 'Protected Live Trading'}</h4>"
+        f"<p>{'Order limit + Stop-Loss otomatis di server bursa & tombol darurat.' if is_id else 'Limit orders + exchange Stop-Loss & emergency kill-switch.'}</p></div>"
+        "</div>"
+    )
     cards = "".join(
         f"<div class='card'><h4 style='margin-top:0'>{escape(v.display_name)}</h4>"
         f"<p>{'Mode wajib' if is_id else 'Required'}: <code>One-Way Mode</code> | "
         f"Auth: <code>{escape(v.recommended_auth_scheme.value)}</code></p>"
-        f"<ul style='margin-bottom:12px'>"
+        "<ul style='margin-bottom:12px'>"
         f"{''.join(f'<li>{escape(c)}</li>' for c in v.onboarding_checklist[:2])}</ul>"
         f"<details class='dev-details'><summary>{dev_lbl}</summary>"
         f"<p>Cluster: <code>{escape(v.region_cluster)}</code></p>"
@@ -473,16 +585,11 @@ def render_explore_page(
         "</details></div>"
         for v in venues
     )
-    heading = "Mode Jelajah (Tanpa API Key)" if is_id else "Explore Mode (No API Key Required)"
-    desc = (
-        "Pelajari aturan masing-masing bursa dan uji kalkulator risiko/backtest "
-        "tanpa memasukkan API key apa pun."
-        if is_id
-        else "Inspect supported exchanges and test risk/backtest tools without any API key."
-    )
     body = (
-        f"<div class='card'><h2>{heading}</h2><p>{desc}</p></div>"
-        f"<div class='grid'>{cards}</div>"
+        f"<div class='card'><h2>{intro_title}</h2><p>{intro_desc}</p>"
+        f"<a class='btn btn-ok' href='/risk?lang={escape(strings.lang)}'>"
+        f"{'Mulai Coba Kalkulator Risiko' if is_id else 'Try Risk Calculator'}</a></div>"
+        f"{modes_html}<div class='grid'>{cards}</div>"
     )
     return _render_layout(
         title=strings.nav_explore,

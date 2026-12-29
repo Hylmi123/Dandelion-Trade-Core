@@ -42,8 +42,10 @@ margin-top:10px}
 text-decoration:none;color:#e2e8f0;display:block}
 .step-item:hover{border-color:#3b82f6}
 table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:9px 10px;border-bottom:1px solid #26354d;text-align:left}
+.table-scroll{overflow-x:auto}
+th,td{padding:9px 10px;border-bottom:1px solid #26354d;text-align:left;white-space:nowrap}
 .flash{padding:12px 16px;border-radius:8px;margin-bottom:14px;font-weight:600}
+.hint{font-size:12px;color:#94a3b8;margin:-8px 0 10px}
 .tip-wrap{position:relative;display:inline-flex;align-items:center;margin-left:4px}
 .tip-icon{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;
 border-radius:50%;background:#334155;color:#e2e8f0;font-size:11px;font-weight:700;cursor:help}
@@ -202,7 +204,19 @@ UI_JS = """
     if(liveBox&&eq>0&&pct>0&&lev>0){
       const loss=(eq*(pct/100)).toFixed(2);
       const idr=Math.round(parseFloat(loss)*16000).toLocaleString('id-ID');
-      liveBox.textContent='Est. Max Loss: $'+loss+' (~Rp'+idr+', '+pct+'% | '+lev+'x)';
+      const liq=(100/lev).toFixed(1);
+      if(lev>5){
+        liveBox.className='flash danger';
+        liveBox.textContent='HIGH RISK ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+          '~'+liq+'% move risks liquidation!';
+      }else if(lev>3){
+        liveBox.className='flash warn';
+        liveBox.textContent='CAUTION ('+lev+'x > 3x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+          '~'+liq+'% approx. liquidation buffer.';
+      }else{
+        liveBox.className='flash ok';
+        liveBox.textContent='SAFE ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+', '+pct+'%).';
+      }
     }
   }
   document.querySelectorAll('.preset-card').forEach((card)=>{
@@ -220,9 +234,47 @@ UI_JS = """
       updateRiskClientPreview();
     });
   });
+  document.querySelectorAll('.quick-lev-btn').forEach((btn)=>{
+    btn.addEventListener('click',()=>{
+      if(levInput)levInput.value=btn.dataset.val||'3';
+      updateRiskClientPreview();
+    });
+  });
   [eqInput,rpInput,levInput].forEach((el)=>{
     if(el)el.addEventListener('input',updateRiskClientPreview);
   });
   updateRiskClientPreview();
+  const sampleBtn=document.getElementById('btn-load-sample-csv');
+  const csvArea=document.getElementById('backtest-csv-input');
+  if(sampleBtn&&csvArea){
+    sampleBtn.addEventListener('click',()=>{
+      const lines=['timestamp,open,high,low,close,volume,funding_rate'];
+      let p=50000;
+      const start=Date.UTC(2026,5,1,0,0,0);
+      for(let i=0;i<120;i++){
+        const ts=new Date(start+i*3600000).toISOString();
+        const drift=(i%40<30)?125:-85;
+        const c=p+drift+Math.sin(i*0.8)*25;
+        const h=Math.max(p,c)+75;
+        const l=Math.min(p,c)-75;
+        lines.push(
+          ts+','+p.toFixed(2)+','+h.toFixed(2)+','+l.toFixed(2)+','+c.toFixed(2)+',150,0.0001'
+        );
+        p=c;
+      }
+      csvArea.value=lines.join('\\n');
+      showToast(sampleBtn.dataset.loaded||'Sample CSV loaded (120 1H bars)!',true);
+    });
+  }
+  document.querySelectorAll('.bt-preset-btn').forEach((btn)=>{
+    btn.addEventListener('click',()=>{
+      const setVal=(id,val)=>{const el=document.getElementById(id);if(el)el.value=val;};
+      setVal('bt-train',btn.dataset.train||'60');
+      setVal('bt-gap',btn.dataset.gap||'4');
+      setVal('bt-test',btn.dataset.test||'25');
+      setVal('bt-seal',btn.dataset.seal||'15');
+      showToast('Preset: '+btn.textContent,true);
+    });
+  });
 })();
 """

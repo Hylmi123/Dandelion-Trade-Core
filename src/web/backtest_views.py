@@ -115,13 +115,13 @@ def render_backtest_page(
             f"Trades: <strong>{m.total_trades}</strong> | "
             f"Max DD: <strong>{m.max_drawdown_pct:.2f}%</strong> | "
             f"WFE: <strong>{wfe_txt}</strong> | DSR: <strong>{dsr_txt}</strong></p>"
-            "<table><thead><tr><th>Tier</th><th>Fee RT</th><th>Slip</th>"
-            f"<th>Net Profit</th><th>{'Untung?' if is_id else 'Profit?'}</th></tr></thead>"
-            f"<tbody>{ladder_rows}</tbody></table></div>"
+            "<div class='table-scroll'><table><thead><tr><th>Tier</th><th>Fee RT</th>"
+            f"<th>Slip</th><th>Net Profit</th><th>{'Untung?' if is_id else 'Profit?'}</th>"
+            f"</tr></thead><tbody>{ladder_rows}</tbody></table></div></div>"
         )
 
     tip_train = (
-        "Jumlah data masa lalu untuk melatih/memilih aturan terbaik."
+        "Jumlah candle masa lalu untuk melatih/memilih aturan terbaik."
         if is_id
         else "Past bars used to optimize parameters."
     )
@@ -131,7 +131,7 @@ def render_backtest_page(
         else "Isolation buffer preventing data leakage between train and test."
     )
     tip_test = (
-        "Jumlah data baru untuk menguji apakah strategi benar-benar bekerja."
+        "Jumlah candle baru untuk menguji apakah strategi benar-benar bekerja."
         if is_id
         else "Out-of-sample bars used to evaluate real performance."
     )
@@ -141,6 +141,31 @@ def render_backtest_page(
         else "Final holdout bars kept untouched until final verification."
     )
     heading = "Lab Backtest Walk-Forward (CSV)" if is_id else "Walk-Forward Backtest Lab (CSV)"
+    guide_title = (
+        "Apa itu CSV Backtest & Cara Mendapatkannya?"
+        if is_id
+        else "What is Backtest CSV & Where to Get It?"
+    )
+    guide_items = (
+        "<li><strong>Paling Mudah:</strong> Klik tombol <em>Muat Data Contoh (120 bar 1H)</em> "
+        "di bawah untuk langsung mencoba tanpa download apa pun.</li>"
+        "<li><strong>Data Asli:</strong> Ekspor candle OHLCV dari Binance Data Vision / "
+        "TradingView (Export Chart Data) / CCXT ke format kolom "
+        "<code>timestamp,open,high,low,close,volume</code>.</li>"
+        "<li><strong>Opsional:</strong> Tambahkan kolom <code>mark_price</code> dan "
+        "<code>funding_rate</code> agar simulasi biaya Futures makin akurat.</li>"
+        if is_id
+        else "<li><strong>Quickest:</strong> Click <em>Load Sample CSV (120 1H bars)</em> below "
+        "to try immediately without downloading anything.</li>"
+        "<li><strong>Real Data:</strong> Export OHLCV candles from Binance Data Vision / "
+        "TradingView / CCXT with columns <code>timestamp,open,high,low,close,volume</code>.</li>"
+        "<li><strong>Optional:</strong> Add <code>mark_price</code> and <code>funding_rate</code> "
+        "for more accurate perpetual futures simulation.</li>"
+    )
+    preset_lbl = "Preset Pengaturan Standar:" if is_id else "Standard Setting Presets:"
+    sample_btn = (
+        "Muat Data Contoh (120 bar 1H)" if is_id else "Load Sample CSV (120 1H bars)"
+    )
     btn_txt = "Jalankan Evaluasi Backtest" if is_id else "Run Walk-Forward Evaluation"
 
     body = (
@@ -148,10 +173,20 @@ def render_backtest_page(
         f"<div class='flash ok'>{escape(hint_text)}</div></div>"
         f"{result_html}"
         f"<div class='card'><h2>{heading}</h2>"
-        "<p>"
-        f"{'Tempel data CSV harga' if is_id else 'Paste historical CSV'} "
-        "(<code>timestamp,open,high,low,close,volume</code>):</p>"
-        f"<form method='post' action='/backtest/run?lang={lang}' data-ajax='true'>"
+        f"<h4>{guide_title}</h4><ul>{guide_items}</ul>"
+        f"<p><strong>{preset_lbl}</strong></p>"
+        "<div class='quick-row'>"
+        "<button type='button' class='btn-sm btn-ghost bt-preset-btn' "
+        "data-train='60' data-gap='4' data-test='25' data-seal='15'>"
+        "1H Cepat (120 bar)</button>"
+        "<button type='button' class='btn-sm btn-ghost bt-preset-btn' "
+        "data-train='360' data-gap='12' data-test='120' data-seal='120'>"
+        "1H Seimbang (30 hari)</button>"
+        "<button type='button' class='btn-sm btn-ghost bt-preset-btn' "
+        "data-train='540' data-gap='12' data-test='180' data-seal='180'>"
+        "4H Swing (6 bulan)</button>"
+        "</div>"
+        f"<form method='post' action='/backtest/run?lang={lang}'>"
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
         f"<label>{'Simbol Futures' if is_id else 'Futures Symbol'}</label>"
         "<input type='text' name='symbol' value='BTC/USDT:USDT' required>"
@@ -164,16 +199,23 @@ def render_backtest_page(
         "<option value='bitget'>Bitget Perp</option></select>"
         "<div class='grid'>"
         f"<div><label>Train Bars {_tooltip(tip_train)}</label>"
-        "<input type='number' name='initial_train_bars' value='60' min='10' required></div>"
+        "<input id='bt-train' type='number' name='initial_train_bars' "
+        "value='60' min='10' required></div>"
         f"<div><label>Purge Gap {_tooltip(tip_gap)}</label>"
-        "<input type='number' name='purge_gap_bars' value='4' min='0' required></div>"
+        "<input id='bt-gap' type='number' name='purge_gap_bars' "
+        "value='4' min='0' required></div>"
         f"<div><label>Test Bars {_tooltip(tip_test)}</label>"
-        "<input type='number' name='test_bars' value='25' min='5' required></div>"
+        "<input id='bt-test' type='number' name='test_bars' "
+        "value='25' min='5' required></div>"
         f"<div><label>Sealed Holdout {_tooltip(tip_seal)}</label>"
-        "<input type='number' name='sealed_holdout_bars' value='15' min='0' required></div>"
+        "<input id='bt-seal' type='number' name='sealed_holdout_bars' "
+        "value='15' min='0' required></div>"
         "</div>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center'>"
         f"<label>{'Data CSV' if is_id else 'CSV Data'}</label>"
-        "<textarea name='csv_text' rows='7' required "
+        f"<button type='button' id='btn-load-sample-csv' class='btn-sm btn-ghost' "
+        f"data-loaded='Sample CSV loaded!'>{sample_btn}</button></div>"
+        "<textarea id='backtest-csv-input' name='csv_text' rows='7' required "
         "placeholder='timestamp,open,high,low,close,volume'></textarea>"
         f"<button type='submit' class='btn-ok'>{btn_txt}</button></form></div>"
     )

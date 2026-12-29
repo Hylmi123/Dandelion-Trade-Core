@@ -86,6 +86,8 @@ class LocalDashboardState(BaseModel):
     active_entry_orders: int = 0
     open_positions_count: int = 0
     entries_paused: bool = False
+    paused_accounts: set[str] = Field(default_factory=set)
+    open_positions: list[tuple[str, str, str, str, str]] = Field(default_factory=list)
     equity_usdt: Decimal = Decimal(100)
     risk_per_trade_pct: Decimal = Decimal("0.005")
     max_leverage: Decimal = Decimal(3)
@@ -196,10 +198,15 @@ def create_local_web_app(
             usd_to_idr_rate=cfg.usd_to_idr_rate,
         )
 
-    def _connected_accounts() -> tuple[tuple[str, str, str], ...]:
+    def _connected_accounts() -> tuple[tuple[str, str, str, bool], ...]:
         if isinstance(storage, SQLiteAuditStorage):
             return tuple(
-                (r.account_id, r.exchange_id, r.api_key_fingerprint)
+                (
+                    r.account_id,
+                    r.exchange_id,
+                    r.api_key_fingerprint,
+                    r.account_id in state.paused_accounts,
+                )
                 for r in storage.load_encrypted_credentials()
                 if not r.revoked
             )
@@ -249,6 +256,8 @@ def create_local_web_app(
         allowed, _ = circuit_breaker.is_entry_allowed("__web_probe__")
         preview = _current_risk_preview()
         summary = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
+        pos_tuple = tuple(state.open_positions)
+        pos_count = max(state.open_positions_count, len(pos_tuple))
         html = render_dashboard_page(
             strings=strings,
             csrf_token=guard.csrf_token,
@@ -256,12 +265,14 @@ def create_local_web_app(
             mode_label=_mode_label(strings.lang),
             safe_to_close=state.active_entry_orders == 0,
             active_entry_orders=state.active_entry_orders,
-            open_positions_count=state.open_positions_count,
+            open_positions_count=pos_count,
             entries_paused=state.entries_paused,
             global_tripped=not allowed,
             connected_accounts=_connected_accounts(),
             audit_counts=storage.count_summary(),
             selected_risk_summary=summary,
+            open_positions=pos_tuple,
+            recent_trades=storage.list_execution_telemetry(limit=10),
         )
         resp = HTMLResponse(html)
         if guard.verify_session_token(request.query_params.get("token")):
@@ -310,6 +321,46 @@ def create_local_web_app(
         state.entries_paused = False
         if _wants_json(request):
             msg = "Entry dilanjutkan." if active_lang == "id" else "Entries resumed."
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/accounts/{account_id}/toggle", response_class=HTMLResponse)
+    async def toggle_account(
+        account_id: str,
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        norm_acc = account_id.strip()
+        if norm_acc in state.paused_accounts:
+            state.paused_accounts.remove(norm_acc)
+            circuit_breaker.reset_account(norm_acc)
+            msg = (
+                f"Akun {norm_acc} diaktifkan kembali."
+                if active_lang == "id"
+                else f"Account {norm_acc} enabled."
+            )
+        else:
+            state.paused_accounts.add(norm_acc)
+            circuit_breaker.trip_account(norm_acc, "Paused per-account via Local Web UI")
+            msg = (
+                f"Akun {norm_acc} dinonaktifkan sementara."
+                if active_lang == "id"
+                else f"Account {norm_acc} paused."
+            )
+        if _wants_json(request):
             return JSONResponse({"ok": True, "message": msg, "reload": True})
         return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
 
