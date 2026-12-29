@@ -112,11 +112,13 @@ class CircuitBreaker:
     def reset_account(self, account_id: str) -> None:
         self._account_tripped.pop(account_id, None)
         self._account_errors[account_id] = 0
+        logger.info("Account circuit breaker reset [account=%s]: ENABLED", account_id)
 
     def reset_global(self) -> None:
         self._global_tripped = False
         self._global_reason = None
         self._global_errors = 0
+        logger.info("Global circuit breaker reset: ENABLED")
 
     def get_account_state(self, account_id: str) -> CircuitBreakerState:
         today = ensure_utc(self._clock()).date()
