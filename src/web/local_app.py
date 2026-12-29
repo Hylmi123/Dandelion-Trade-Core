@@ -1,4 +1,4 @@
-import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -53,6 +53,8 @@ from src.web.templates import (
     render_onboarding_page,
     render_risk_page,
 )
+
+logger = logging.getLogger(__name__)
 
 ClockFn = Callable[[], datetime]
 PublicIpProviderFn = Callable[[], str]
@@ -122,7 +124,7 @@ async def _default_live_key_verifier(
     try:
         await fetch_bal()
         return True, "Kunci berhasil terverifikasi bursa"
-    except Exception as exc:
+    except (OSError, TimeoutError, ValueError, RuntimeError) as exc:
         hint = diagnose_exchange_error(exchange_id, str(exc))
         return False, f"{hint.title}: {hint.action_hint}"
     finally:
@@ -437,8 +439,8 @@ def create_local_web_app(
             )
             if isinstance(storage, SQLiteAuditStorage):
                 storage.save_encrypted_credential(revoked)
-        except Exception:
-            pass
+        except (VaultError, KeyError, ValueError) as exc:
+            logger.warning("Revocation note on delete [acc=%s, exch=%s]: %s", acc, exch, exc)
 
         circuit_breaker.reset_account(acc)
         active_left = _connected_accounts()
@@ -473,7 +475,9 @@ def create_local_web_app(
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         if form.get("confirmation") != "CONFIRM_KILL":
             if _wants_json(request):
-                return JSONResponse({"ok": False, "error": "Missing CONFIRM_KILL."}, status_code=400)
+                return JSONResponse(
+                    {"ok": False, "error": "Missing CONFIRM_KILL."}, status_code=400
+                )
             return HTMLResponse("Missing explicit CONFIRM_KILL confirmation.", status_code=400)
         circuit_breaker.trip_global("Triggered manually via Local Web UI")
         state.entries_paused = True
@@ -505,7 +509,9 @@ def create_local_web_app(
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
         if form.get("confirmation") != "CONFIRM_RESET":
             if _wants_json(request):
-                return JSONResponse({"ok": False, "error": "Missing CONFIRM_RESET."}, status_code=400)
+                return JSONResponse(
+                    {"ok": False, "error": "Missing CONFIRM_RESET."}, status_code=400
+                )
             return HTMLResponse("Missing explicit CONFIRM_RESET confirmation.", status_code=400)
 
         circuit_breaker.reset_global()
@@ -770,7 +776,9 @@ def create_local_web_app(
         state.equity_usdt = equity
         state.risk_per_trade_pct = risk_pct
         state.max_leverage = max_lev
-        ok_msg = "Pengaturan risiko diperbarui." if active_lang == "id" else "Risk settings updated."
+        ok_msg = (
+            "Pengaturan risiko diperbarui." if active_lang == "id" else "Risk settings updated."
+        )
         summary = preview.human_summary_id if active_lang == "id" else preview.human_summary_en
         if _wants_json(request):
             return JSONResponse({"ok": True, "message": ok_msg, "summary_text": summary})
@@ -888,8 +896,6 @@ def create_local_web_app(
             )
         except (ValueError, TypeError, KeyError) as exc:
             err_txt = f"Backtest error: {exc}"
-            if _wants_json(request):
-                return JSONResponse({"ok": False, "error": err_txt}, status_code=400)
             return HTMLResponse(
                 render_backtest_page(
                     strings=strings,
