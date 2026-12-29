@@ -112,6 +112,7 @@ known-first-party = ["src"]
 "src/execution/reconciliation.py" = ["BLE001"]
 "src/runtime/binance_runner.py" = ["BLE001"]
 "src/security/vault.py" = ["BLE001"]
+"src/web/local_app.py" = ["BLE001"]
 
 [tool.coverage.run]
 branch = true
