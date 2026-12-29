@@ -14,6 +14,7 @@ nav a.active{background:#2563eb;color:#fff;box-shadow:0 0 0 1px #60a5fa}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;
 align-items:stretch;margin-bottom:16px}
 .grid .card{margin-bottom:0;display:flex;flex-direction:column;height:100%}
+.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:end}
 .badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700}
 .ok{background:#065f46;color:#d1fae5}.warn{background:#92400e;color:#fef3c7}
 .danger{background:#991b1b;color:#fee2e2}.info{background:#1e40af;color:#dbeafe}
@@ -63,7 +64,7 @@ align-items:center;justify-content:center;padding:16px}
 .modal-bg.open{display:flex}
 .modal-card{background:#162033;border:1px solid #dc2626;border-radius:14px;max-width:440px;
 width:100%;padding:20px}
-@media(max-width:640px){.wrap{padding:12px}nav{padding:10px}}
+@media(max-width:640px){.wrap{padding:12px}nav{padding:10px}.grid-4{grid-template-columns:1fr}}
 """
 
 UI_JS = """
@@ -127,6 +128,8 @@ UI_JS = """
   document.querySelectorAll("form[data-ajax='true']").forEach((form)=>{
     form.addEventListener('submit',(ev)=>{
       ev.preventDefault();
+      const confirmMsg=form.dataset.confirm;
+      if(confirmMsg&&!window.confirm(confirmMsg))return;
       postAjaxForm(form);
     });
   });
@@ -202,20 +205,29 @@ UI_JS = """
     const lev=parseFloat(levInput.value)||0;
     if(highBox)highBox.style.display=lev>5?'flex':'none';
     if(liveBox&&eq>0&&pct>0&&lev>0){
+      const isId=(document.documentElement.lang||'id').toLowerCase()==='id';
       const loss=(eq*(pct/100)).toFixed(2);
       const idr=Math.round(parseFloat(loss)*16000).toLocaleString('id-ID');
       const liq=(100/lev).toFixed(1);
       if(lev>5){
         liveBox.className='flash danger';
-        liveBox.textContent='HIGH RISK ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
-          '~'+liq+'% move risks liquidation!';
+        liveBox.textContent=isId
+          ?('RISIKO TINGGI ('+lev+'x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
+            'gerak ~'+liq+'% bisa likuidasi!')
+          :('HIGH RISK ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+            '~'+liq+'% move risks liquidation!');
       }else if(lev>3){
         liveBox.className='flash warn';
-        liveBox.textContent='CAUTION ('+lev+'x > 3x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
-          '~'+liq+'% approx. liquidation buffer.';
+        liveBox.textContent=isId
+          ?('HATI-HATI ('+lev+'x > 3x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
+            'jarak likuidasi ~'+liq+'%.')
+          :('CAUTION ('+lev+'x > 3x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+            '~'+liq+'% approx. liquidation buffer.');
       }else{
         liveBox.className='flash ok';
-        liveBox.textContent='SAFE ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+', '+pct+'%).';
+        liveBox.textContent=isId
+          ?('AMAN ('+lev+'x): Rugi maks $'+loss+' (~Rp'+idr+', '+pct+'%).')
+          :('SAFE ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+', '+pct+'%).');
       }
     }
   }
@@ -243,7 +255,7 @@ UI_JS = """
   [eqInput,rpInput,levInput].forEach((el)=>{
     if(el)el.addEventListener('input',updateRiskClientPreview);
   });
-  updateRiskClientPreview();
+  if(highBox&&levInput)highBox.style.display=(parseFloat(levInput.value)||0)>5?'flex':'none';
   const sampleBtn=document.getElementById('btn-load-sample-csv');
   const csvArea=document.getElementById('backtest-csv-input');
   if(sampleBtn&&csvArea){

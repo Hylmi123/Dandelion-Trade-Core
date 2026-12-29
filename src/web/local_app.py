@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from typing import cast
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Query, Request
@@ -10,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.adapters.ccxt_futures import create_ccxt_futures_client
-from src.adapters.futures_models import InstrumentMetadata
+from src.adapters.futures_models import CCXTFuturesClientProtocol, InstrumentMetadata
 from src.adapters.venue_drivers import (
     AuthScheme,
     UnknownVenueDriverError,
@@ -111,24 +112,31 @@ async def _default_live_key_verifier(
     passphrase: str | None,
 ) -> tuple[bool, str]:
     """Verify API credentials against real exchange without placing orders."""
-    client = create_ccxt_futures_client(
-        exchange_id,
-        api_key=api_key,
-        secret=api_secret,
-        password=passphrase,
-    )
-    fetch_bal = getattr(client, "fetch_balance", None)
-    if not callable(fetch_bal):
-        await client.close()
-        return True, "Verified (balance check skipped)"
+    client: CCXTFuturesClientProtocol | None = None
     try:
-        await fetch_bal()
+        client = create_ccxt_futures_client(
+            exchange_id,
+            api_key=api_key,
+            secret=api_secret,
+            password=passphrase,
+        )
+        fetch_bal = getattr(client, "fetch_balance", None)
+        if not callable(fetch_bal):
+            return True, "Verified (balance check skipped)"
+        await cast(Callable[[], Awaitable[object]], fetch_bal)()
         return True, "Kunci berhasil terverifikasi bursa"
-    except (OSError, TimeoutError, ValueError, RuntimeError) as exc:
+    except Exception as exc:
         hint = diagnose_exchange_error(exchange_id, str(exc))
         return False, f"{hint.title}: {hint.action_hint}"
     finally:
-        await client.close()
+        if client is not None:
+            try:
+                await client.close()
+            except Exception as close_exc:
+                logger.warning(
+                    "Failed closing CCXT verification client: %s",
+                    type(close_exc).__name__,
+                )
 
 
 async def _parse_urlencoded_body(request: Request) -> dict[str, str]:
