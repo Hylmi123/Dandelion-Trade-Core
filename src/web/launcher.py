@@ -20,7 +20,12 @@ from src.security.vault import CredentialVault, KeyEncryptionProvider, LocalEnvK
 from src.storage.repositories import StorageAuditSinkAdapter
 from src.storage.sqlite_store import SQLiteAuditStorage
 from src.version import APP_VERSION
-from src.web.local_app import LocalDashboardState, LocalWebConfig, create_local_web_app
+from src.web.local_app import (
+    LocalDashboardState,
+    LocalWebConfig,
+    WebMode,
+    create_local_web_app,
+)
 from src.web.session_security import LocalSessionGuard
 
 ClockFn = Callable[[], datetime]
@@ -159,8 +164,12 @@ def build_local_runtime_bundle(
     )
     sink = StorageAuditSinkAdapter(storage)
     vault = CredentialVault(key_provider, audit_sink=sink, clock=clock)
-    for rec in storage.load_encrypted_credentials():
+    loaded_creds = storage.load_encrypted_credentials()
+    for rec in loaded_creds:
         vault.load_external_record(rec)
+
+    has_active_keys = any(not r.revoked for r in loaded_creds)
+    initial_mode = WebMode.SHADOW if has_active_keys else WebMode.EXPLORE
 
     breaker = CircuitBreaker(clock=clock)
     guard = LocalSessionGuard()
@@ -171,7 +180,7 @@ def build_local_runtime_bundle(
         storage=storage,
         session_guard=guard,
         config=LocalWebConfig(require_session_auth=True, default_lang=cfg.default_lang),
-        dashboard_state=LocalDashboardState(),
+        dashboard_state=LocalDashboardState(mode=initial_mode),
         public_ip_provider=ip_fn,
         clock=clock,
     )

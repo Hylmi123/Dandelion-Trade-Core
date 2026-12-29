@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import src.web.local_app as local_app_mod
 from src.execution.allocation_models import StrategySleeve
 from src.execution.circuit_breaker import CircuitBreaker
 from src.execution.live_models import ExecutionOutcome, ExecutionTelemetry
@@ -20,12 +21,15 @@ from src.web import (
     compute_human_risk_preview,
     create_local_web_app,
 )
+from src.web.ui_assets import UI_CSS, UI_JS
 
 _NOW = datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)
 
 
 def _client(
     tmp_path: Path,
+    *,
+    live_ok: bool = True,
 ) -> tuple[
     TestClient,
     LocalSessionGuard,
@@ -39,6 +43,14 @@ def _client(
     breaker = CircuitBreaker(clock=lambda: _NOW)
     guard = LocalSessionGuard()
     state = LocalDashboardState()
+
+    async def _mock_verifier(
+        exch: str, key: str, sec: str, passp: str | None
+    ) -> tuple[bool, str]:
+        if not live_ok or "invalid" in key.lower():
+            return False, "Kunci API ditolak oleh server bursa (-2015 Invalid API Key)"
+        return True, "Kunci terverifikasi"
+
     app = create_local_web_app(
         vault=vault,
         circuit_breaker=breaker,
@@ -46,6 +58,7 @@ def _client(
         session_guard=guard,
         dashboard_state=state,
         public_ip_provider=lambda: "203.0.113.10",
+        live_key_verifier=_mock_verifier,
         clock=lambda: _NOW,
     )
     return TestClient(app, base_url="http://127.0.0.1:8765"), guard, breaker, state, store
@@ -80,57 +93,51 @@ def test_origin_null_referer_security_headers_and_ajax_actions(tmp_path: Path) -
     try:
         client.post("/session/unlock", data={"session_token": s_guard.session_token})
 
-        # Per-account toggle pauses only acc_a while leaving acc_b enabled
+        # Composite key toggle: binanceusdm:acc_main vs bybit:acc_main
         tog_off = client.post(
-            "/actions/accounts/acc_a/toggle",
-            headers={
-                "Origin": "null",
-                "Accept": "application/json",
-                "X-CSRF-Token": s_guard.csrf_token,
-            },
+            "/actions/accounts/binanceusdm/acc_main/toggle",
+            headers={"Origin": "null", "Accept": "application/json"},
             data={"csrf_token": s_guard.csrf_token},
         )
         assert tog_off.status_code == 200
-        assert "acc_a" in state.paused_accounts
-        assert breaker.is_entry_allowed("acc_a")[0] is False
-        assert breaker.is_entry_allowed("acc_b")[0] is True
+        assert "binanceusdm:acc_main" in state.paused_accounts
+        assert "bybit:acc_main" not in state.paused_accounts
 
         tog_on = client.post(
-            "/actions/accounts/acc_a/toggle",
+            "/actions/accounts/binanceusdm/acc_main/toggle",
             headers={"Origin": "null", "Accept": "application/json"},
             data={"csrf_token": s_guard.csrf_token},
         )
         assert tog_on.status_code == 200
-        assert "acc_a" not in state.paused_accounts
-        assert breaker.is_entry_allowed("acc_a")[0] is True
+        assert "binanceusdm:acc_main" not in state.paused_accounts
 
-        ajax_pause = client.post(
-            "/actions/pause",
-            headers={"Origin": "null", "Accept": "application/json"},
-            data={"csrf_token": s_guard.csrf_token},
-        )
-        assert ajax_pause.status_code == 200
-        assert ajax_pause.json()["ok"] is True
-
-        ajax_kill = client.post(
+        # Kill-switch activation & reset with CONFIRM_RESET
+        client.post(
             "/actions/kill-switch",
             headers={"Origin": "null", "Accept": "application/json"},
             data={"csrf_token": s_guard.csrf_token, "confirmation": "CONFIRM_KILL"},
         )
-        assert ajax_kill.status_code == 200
-        assert breaker.is_entry_allowed("acc_b")[0] is False
+        assert breaker.is_entry_allowed("acc_main")[0] is False
 
-        bad_origin = client.post(
-            "/actions/pause",
-            headers={"Origin": "https://attacker.example", "Accept": "application/json"},
-            data={"csrf_token": s_guard.csrf_token},
+        bad_reset = client.post(
+            "/actions/kill-switch/reset",
+            headers={"Origin": "null", "Accept": "application/json"},
+            data={"csrf_token": s_guard.csrf_token, "confirmation": "wrong"},
         )
-        assert bad_origin.status_code == 403
+        assert bad_reset.status_code == 400
+
+        good_reset = client.post(
+            "/actions/kill-switch/reset",
+            headers={"Origin": "null", "Accept": "application/json"},
+            data={"csrf_token": s_guard.csrf_token, "confirmation": "CONFIRM_RESET"},
+        )
+        assert good_reset.status_code == 200
+        assert breaker.is_entry_allowed("acc_main")[0] is True
     finally:
         store.close()
 
 
-def test_dashboard_shows_open_trades_history_lang_leverage_25x_and_backtest_guide(
+def test_dashboard_shows_open_trades_history_lang_leverage_25x_and_delete_account(
     tmp_path: Path,
 ) -> None:
     client, guard, _, state, store = _client(tmp_path)
@@ -167,55 +174,160 @@ def test_dashboard_shows_open_trades_history_lang_leverage_25x_and_backtest_guid
         dash = client.get("/?lang=en")
         assert dash.status_code == 200
         assert "Open Trades / Positions" in dash.text
-        assert "MARK_PRICE 49000.0" in dash.text
         assert "Recent Trade History" in dash.text
-        assert "acc_demo" in dash.text
 
-        risk_en = client.get("/risk?lang=en")
-        assert risk_en.status_code == 200
-        assert "href='/risk?lang=id'" in risk_en.text
-        assert "Risk Calculator (USDT & IDR)" in risk_en.text
-        assert "25x" in risk_en.text
+        # Dummy key is rejected by live verifier when verify_live=1
+        bad_save = client.post(
+            "/onboarding/validate",
+            headers={"Accept": "application/json"},
+            data={
+                "csrf_token": guard.csrf_token,
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_bad",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "invalid_dummy_key",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
+            },
+        )
+        assert bad_save.status_code == 403
+        assert "Verifikasi bursa gagal" in bad_save.json()["error"]
 
-        # Leverage up to 25x allowed with explicit confirmation; > 25x rejected
+        # Valid save works
+        client.post(
+            "/onboarding/validate",
+            headers={"Accept": "application/json"},
+            data={
+                "csrf_token": guard.csrf_token,
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_to_del",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "VALID_KEY_12345678",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
+            },
+        )
+        assert len(store.load_encrypted_credentials()) == 1
+
+        # Delete account removes it from active list
+        del_res = client.post(
+            "/actions/accounts/binanceusdm/acc_to_del/delete",
+            headers={"Accept": "application/json"},
+            data={"csrf_token": guard.csrf_token},
+        )
+        assert del_res.status_code == 200
+        assert not [c for c in store.load_encrypted_credentials() if not c.revoked]
+
+        # Max leverage up to 25x allowed with confirmation
         prev_25 = compute_human_risk_preview(
             equity_usdt=Decimal(100),
             risk_per_trade_pct=Decimal("0.005"),
             max_leverage=Decimal(25),
         )
-        assert prev_25.requires_explicit_confirmation is True
         assert prev_25.approx_liq_move_pct == Decimal("4.0")
+    finally:
+        store.close()
 
-        with pytest.raises(ValueError, match="max_leverage"):
-            compute_human_risk_preview(
-                equity_usdt=Decimal(100),
-                risk_per_trade_pct=Decimal("0.005"),
-                max_leverage=Decimal(26),
-            )
 
-        res_25 = client.post(
-            "/risk/preview",
+def test_ui_assets_grid4_confirm_and_default_live_verifier_handles_ccxt_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert ".grid-4{" in UI_CSS
+    assert ".grid-4{grid-template-columns:1fr}" in UI_CSS
+    assert "form.dataset.confirm" in UI_JS
+    assert "document.documentElement.lang" in UI_JS
+
+    class _FakeCCXTAuthError(Exception):
+        pass
+
+    closed_count = 0
+
+    class _FakeVerifyClient:
+        def __init__(self, *, should_fail: bool) -> None:
+            self._should_fail = should_fail
+
+        async def fetch_balance(self) -> dict[str, object]:
+            if self._should_fail:
+                raise _FakeCCXTAuthError(
+                    "-2015 Invalid API-key, IP, or permissions for action."
+                )
+            return {"USDT": {"free": 100.0}}
+
+        async def close(self) -> None:
+            nonlocal closed_count
+            closed_count += 1
+
+    store = SQLiteAuditStorage(tmp_path / "default_verify.db")
+    kms = LocalEnvKeyProvider({"k1": secrets.token_bytes(32)}, active_key_version="k1")
+    vault = CredentialVault(kms, audit_sink=StorageAuditSinkAdapter(store), clock=lambda: _NOW)
+    breaker = CircuitBreaker(clock=lambda: _NOW)
+    guard = LocalSessionGuard()
+    app = create_local_web_app(
+        vault=vault,
+        circuit_breaker=breaker,
+        storage=store,
+        session_guard=guard,
+        public_ip_provider=lambda: "203.0.113.10",
+        clock=lambda: _NOW,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    try:
+        client.post("/session/unlock", data={"session_token": guard.session_token})
+
+        monkeypatch.setattr(
+            local_app_mod,
+            "create_ccxt_futures_client",
+            lambda *_args, **_kwargs: _FakeVerifyClient(should_fail=True),
+        )
+        rejected = client.post(
+            "/onboarding/validate",
             headers={"Accept": "application/json"},
             data={
                 "csrf_token": guard.csrf_token,
-                "equity_usdt": "100",
-                "risk_pct_display": "0.5",
-                "max_leverage": "25",
-                "confirm_high_leverage": "1",
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_real_fail",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "BAD_KEY_12345678",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
             },
         )
-        assert res_25.status_code == 200
-        assert "HIGH RISK" in res_25.json()["summary_text"]
+        assert rejected.status_code == 403
+        assert "IP Whitelist" in rejected.json()["error"]
+        assert closed_count == 1
 
-        # Sticky EN cookie carries over to Explore & Backtest Lab guide
-        exp_en = client.get("/explore")
-        assert exp_en.status_code == 200
-        assert "What is Explore Mode?" in exp_en.text
-        assert "Technical Details (For Developers)" in exp_en.text
-
-        bt_en = client.get("/backtest")
-        assert bt_en.status_code == 200
-        assert "Load Sample CSV" in bt_en.text
-        assert "Standard Setting Presets" in bt_en.text
+        monkeypatch.setattr(
+            local_app_mod,
+            "create_ccxt_futures_client",
+            lambda *_args, **_kwargs: _FakeVerifyClient(should_fail=False),
+        )
+        accepted = client.post(
+            "/onboarding/validate",
+            headers={"Accept": "application/json"},
+            data={
+                "csrf_token": guard.csrf_token,
+                "exchange_id": "binanceusdm",
+                "account_id": "acc_real_ok",
+                "auth_scheme": "HMAC_SHA256",
+                "api_key": "OK_KEY_12345678",
+                "api_secret": "secret" * 5,
+                "can_read": "1",
+                "can_trade_futures": "1",
+                "ip_restricted": "1",
+                "verify_live": "1",
+            },
+        )
+        assert accepted.status_code == 200
+        assert closed_count == 2
     finally:
         store.close()

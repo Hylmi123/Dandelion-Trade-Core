@@ -45,7 +45,9 @@ def compute_smart_venue_hint(
         raw_fund = funding_map.get(item.exchange_id, Decimal(0))
         fund_bps = max(Decimal(0), raw_fund) * Decimal(10_000)
         eff_bps = item.round_trip_fee_bps + fund_bps
-        ranked.append((eff_bps, item.exchange_id, item.display_name, item.round_trip_fee_bps, fund_bps))
+        ranked.append(
+            (eff_bps, item.exchange_id, item.display_name, item.round_trip_fee_bps, fund_bps)
+        )
 
     ranked.sort(key=lambda row: (row[0], row[1]))
     eff_bps, exch_id, display_name, fee_bps, fund_bps = ranked[0]
@@ -73,6 +75,7 @@ def render_backtest_page(
     csp_nonce: str,
     venue_hint: SmartVenueHint,
     wfo_result: WFOResult | None = None,
+    last_csv_text: str = "",
     flash_msg: str = "",
     flash_ok: bool = True,
 ) -> str:
@@ -163,9 +166,7 @@ def render_backtest_page(
         "for more accurate perpetual futures simulation.</li>"
     )
     preset_lbl = "Preset Pengaturan Standar:" if is_id else "Standard Setting Presets:"
-    sample_btn = (
-        "Muat Data Contoh (120 bar 1H)" if is_id else "Load Sample CSV (120 1H bars)"
-    )
+    sample_btn = "Muat Data Contoh (120 bar 1H)" if is_id else "Load Sample CSV (120 1H bars)"
     btn_txt = "Jalankan Evaluasi Backtest" if is_id else "Run Walk-Forward Evaluation"
 
     body = (
@@ -197,7 +198,7 @@ def render_backtest_page(
         "<option value='bybit'>Bybit Perp</option>"
         "<option value='gate'>Gate.io Perp</option>"
         "<option value='bitget'>Bitget Perp</option></select>"
-        "<div class='grid'>"
+        "<div class='grid-4'>"
         f"<div><label>Train Bars {_tooltip(tip_train)}</label>"
         "<input id='bt-train' type='number' name='initial_train_bars' "
         "value='60' min='10' required></div>"
@@ -211,12 +212,12 @@ def render_backtest_page(
         "<input id='bt-seal' type='number' name='sealed_holdout_bars' "
         "value='15' min='0' required></div>"
         "</div>"
-        f"<div style='display:flex;justify-content:space-between;align-items:center'>"
+        "<div style='display:flex;justify-content:space-between;align-items:center'>"
         f"<label>{'Data CSV' if is_id else 'CSV Data'}</label>"
         f"<button type='button' id='btn-load-sample-csv' class='btn-sm btn-ghost' "
         f"data-loaded='Sample CSV loaded!'>{sample_btn}</button></div>"
         "<textarea id='backtest-csv-input' name='csv_text' rows='7' required "
-        "placeholder='timestamp,open,high,low,close,volume'></textarea>"
+        f"placeholder='timestamp,open,high,low,close,volume'>{escape(last_csv_text)}</textarea>"
         f"<button type='submit' class='btn-ok'>{btn_txt}</button></form></div>"
     )
     return _render_layout(
