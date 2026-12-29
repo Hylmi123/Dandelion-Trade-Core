@@ -132,7 +132,7 @@ def render_dashboard_page(
 
     reset_kill_html = ""
     if global_tripped:
-        reset_lbl = "Reset Kill-Switch" if is_id else "Reset Kill-Switch"
+        reset_lbl = "Reset Kill-Switch"
         reset_conf = (
             "Reset Kill-Switch dan izinkan entry baru?"
             if is_id
