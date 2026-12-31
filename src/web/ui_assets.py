@@ -219,25 +219,27 @@ UI_JS = """
     const eq=parseFloat(eqInput.value)||0;
     const pct=parseFloat(rpInput.value)||0;
     const lev=parseFloat(levInput.value)||0;
-    if(highBox)highBox.style.display=lev>5?'flex':'none';
+    const highRisk=(lev>5||pct>3);
+    const warnRisk=(lev>3||pct>2);
+    if(highBox)highBox.style.display=highRisk?'flex':'none';
     if(liveBox&&eq>0&&pct>0&&lev>0){
       const isId=(document.documentElement.lang||'id').toLowerCase()==='id';
       const loss=(eq*(pct/100)).toFixed(2);
       const idr=Math.round(parseFloat(loss)*16000).toLocaleString('id-ID');
       const liq=(100/lev).toFixed(1);
-      if(lev>5){
+      if(highRisk){
         liveBox.className='flash danger';
         liveBox.textContent=isId
-          ?('RISIKO TINGGI ('+lev+'x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
+          ?('RISIKO TINGGI ('+pct+'% / '+lev+'x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
             'gerak ~'+liq+'% bisa likuidasi!')
-          :('HIGH RISK ('+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+          :('HIGH RISK ('+pct+'% / '+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
             '~'+liq+'% move risks liquidation!');
-      }else if(lev>3){
+      }else if(warnRisk){
         liveBox.className='flash warn';
         liveBox.textContent=isId
-          ?('HATI-HATI ('+lev+'x > 3x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
+          ?('HATI-HATI ('+pct+'% / '+lev+'x): Rugi maks $'+loss+' (~Rp'+idr+') | '+
             'jarak likuidasi ~'+liq+'%.')
-          :('CAUTION ('+lev+'x > 3x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
+          :('CAUTION ('+pct+'% / '+lev+'x): Est. Max Loss $'+loss+' (~Rp'+idr+') | '+
             '~'+liq+'% approx. liquidation buffer.');
       }else{
         liveBox.className='flash ok';
@@ -271,7 +273,42 @@ UI_JS = """
   [eqInput,rpInput,levInput].forEach((el)=>{
     if(el)el.addEventListener('input',updateRiskClientPreview);
   });
-  if(highBox&&levInput)highBox.style.display=(parseFloat(levInput.value)||0)>5?'flex':'none';
+  if(highBox&&levInput&&rpInput){
+    const initHigh=((parseFloat(levInput.value)||0)>5||(parseFloat(rpInput.value)||0)>3);
+    highBox.style.display=initHigh?'flex':'none';
+  }
+  const runModeSel=document.getElementById('dtc-runner-mode');
+  const runMainWrap=document.getElementById('dtc-runner-mainnet-wrap');
+  const runBadge=document.getElementById('dtc-runner-badge');
+  const runSum=document.getElementById('dtc-runner-summary');
+  const runErr=document.getElementById('dtc-runner-err');
+  if(runModeSel&&runMainWrap){
+    function syncRunnerMode(){
+      runMainWrap.style.display=runModeSel.value==='live'?'flex':'none';
+    }
+    runModeSel.addEventListener('change',syncRunnerMode);
+    syncRunnerMode();
+  }
+  if(runBadge&&runSum){
+    async function pollRunnerStatus(){
+      try{
+        const res=await fetch('/api/runner/status',{credentials:'same-origin'});
+        if(!res.ok)return;
+        const st=await res.json();
+        const isId=(document.documentElement.lang||'id').toLowerCase()==='id';
+        runBadge.className='badge '+(st.running?'ok':'info');
+        runBadge.textContent=st.running?(isId?'AKTIF':'ACTIVE'):(isId?'SIAP':'IDLE');
+        let line=(isId?'Siklus selesai: ':'Cycles completed: ')+(st.cycles_completed||0);
+        if(st.last_step){
+          const ls=st.last_step;
+          line+=' | '+ls.symbol+' '+ls.regime+' -> '+ls.action+' (score '+ls.score.toFixed(1)+')';
+        }
+        runSum.textContent=line;
+        if(runErr)runErr.textContent=st.last_error||'';
+      }catch(_err){}
+    }
+    setInterval(pollRunnerStatus,5000);
+  }
   const sampleBtn=document.getElementById('btn-load-sample-csv');
   const csvArea=document.getElementById('backtest-csv-input');
   if(sampleBtn&&csvArea){
@@ -313,6 +350,9 @@ UI_JS = """
     const statusEl=document.getElementById('dtc-chart-status');
     const refreshBtn=document.getElementById('dtc-chart-refresh');
     const overlayEl=document.getElementById('dtc-chart-overlay');
+    const gaugeWrap=document.getElementById('dtc-fgi-gauge-wrap');
+    const regimeBadge=document.getElementById('dtc-hud-regime-badge');
+    const hudAdvice=document.getElementById('dtc-hud-advice');
     const overlay=overlayEl?JSON.parse(overlayEl.textContent||'{}'):{};
     let activeTf=canvas.dataset.defaultTf||'15m';
     function fmtPrice(pv){
@@ -401,6 +441,27 @@ UI_JS = """
       ctx.fillText(firstTs+'Z',padL+24,h-6);
       ctx.fillText(lastTs+'Z',w-padR-24,h-6);
     }
+    async function loadHud(rawSym,exch){
+      if(!gaugeWrap&&!regimeBadge&&!hudAdvice)return;
+      const lang=(document.documentElement.lang||'id').toLowerCase();
+      const qs=new URLSearchParams({
+        symbol:rawSym,exchange_id:exch,timeframe:activeTf,lang:lang
+      });
+      try{
+        const res=await fetch('/api/market/hud?'+qs.toString(),{credentials:'same-origin'});
+        if(!res.ok)return;
+        const data=await res.json();
+        if(gaugeWrap&&typeof data.gauge_svg==='string'){
+          const doc=new DOMParser().parseFromString(data.gauge_svg,'image/svg+xml');
+          const svgEl=doc.documentElement;
+          if(svgEl&&svgEl.tagName.toLowerCase()==='svg'){
+            gaugeWrap.replaceChildren(document.importNode(svgEl,true));
+          }
+        }
+        if(regimeBadge&&data.regime)regimeBadge.textContent=data.regime;
+        if(hudAdvice&&data.advice)hudAdvice.textContent=data.advice;
+      }catch(_err){}
+    }
     async function loadSymbols(){
       if(!symList||!exSel)return;
       const qs=new URLSearchParams({exchange_id:exSel.value||'binanceusdm'});
@@ -440,6 +501,7 @@ UI_JS = """
           const tag=data.cached?'CACHED':(data.source==='unavailable'?'OFFLINE':'LIVE');
           statusEl.textContent=tag+' ('+activeTf+')';
         }
+        loadHud(data.symbol||rawSym,exch);
       }catch(_err){
         if(statusEl){statusEl.className='badge danger';statusEl.textContent='OFFLINE';}
         drawEmpty('Offline - waiting for connection');

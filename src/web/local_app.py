@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Query, Request
@@ -24,8 +24,17 @@ from src.backtest.data_loader import load_backtest_bars_from_csv_text
 from src.backtest.walk_forward import WFOConfig
 from src.execution.circuit_breaker import CircuitBreaker
 from src.fees.fee_registry import ExecutionRole, VenueFeeRegistry, build_default_fee_registry
-from src.fundamentals.macro_sentiment import MacroEventCalendar
+from src.fundamentals.macro_sentiment import (
+    MacroEventCalendar,
+    build_default_macro_calendar,
+)
 from src.regime.mtf_regime import MarketRegime
+from src.runtime.orchestrator import RuntimeMode
+from src.runtime.session_runner import (
+    SessionRunConfig,
+    SessionRunnerManager,
+    SessionStepSummary,
+)
 from src.security.key_formats import validate_exchange_api_secret_format
 from src.security.vault import (
     CredentialVault,
@@ -40,7 +49,9 @@ from src.web.market_hud import (
     ChartOverlayLevels,
     PublicMarketDataCache,
     compute_hud_snapshot,
+    estimate_regime_from_candles,
     normalize_chart_symbol,
+    render_fgi_gauge_svg,
     render_market_chart_and_hud_html,
 )
 from src.web.risk_presets import (
@@ -228,6 +239,27 @@ def create_local_web_app(
     verifier = live_key_verifier or _default_live_key_verifier
     time_source: ClockFn = clock or _utc_now
     candles_cache = market_cache or PublicMarketDataCache(clock=time_source)
+    active_calendar = (
+        macro_calendar if macro_calendar is not None else build_default_macro_calendar()
+    )
+
+    def _on_runner_step(step: SessionStepSummary) -> None:
+        state.active_regime = step.regime
+        state.chart_symbol = step.symbol
+        state.overlay_mark_price = step.mark_price
+        state.overlay_sl_price = step.sl_price
+        state.overlay_tp_price = step.tp_price
+        if step.orders_dispatched > 0:
+            state.open_positions_count = max(state.open_positions_count, 1)
+
+    runner_manager = SessionRunnerManager(
+        vault=vault,
+        storage=storage,
+        circuit_breaker=circuit_breaker,
+        fee_registry=fees,
+        macro_calendar=active_calendar,
+        on_step=_on_runner_step,
+    )
 
     app = FastAPI(
         title="dandelion-trade-core Local Web UI",
@@ -351,6 +383,195 @@ def create_local_web_app(
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         return JSONResponse(payload.model_dump(mode="json"))
 
+    @app.get("/api/market/hud")
+    async def market_hud_api(
+        request: Request,
+        symbol: str = Query(default="BTC/USDT:USDT"),
+        exchange_id: str = Query(default="binanceusdm"),
+        timeframe: str = Query(default="15m"),
+        lang: str | None = Query(default=None),
+    ) -> JSONResponse:
+        active_lang, _ = _resolve_lang(request, lang)
+        try:
+            norm_sym = normalize_chart_symbol(symbol)
+            candles_resp = await candles_cache.get_candles(
+                symbol=norm_sym,
+                exchange_id=exchange_id,
+                timeframe=timeframe,
+                limit=80,
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+        fgi_val = state.fgi_value
+        if fgi_val is None:
+            fgi_val = await candles_cache.get_fgi_value()
+
+        regime = (
+            state.active_regime
+            if state.active_regime != MarketRegime.WARMUP
+            else estimate_regime_from_candles(candles_resp.candles)
+        )
+        hud_snap = compute_hud_snapshot(
+            now_utc=time_source(),
+            fgi_value=fgi_val,
+            regime=regime,
+            daily_drawdown_pct=state.daily_drawdown_pct,
+            max_daily_drawdown_pct=state.max_daily_drawdown_pct,
+            macro_calendar=active_calendar,
+        )
+        advice = hud_snap.advice_id if active_lang == "id" else hud_snap.advice_en
+        gauge_svg = render_fgi_gauge_svg(hud_snap.fgi_value, hud_snap.sentiment_bucket)
+        return JSONResponse(
+            {
+                "fgi_value": hud_snap.fgi_value,
+                "sentiment_bucket": hud_snap.sentiment_bucket.value,
+                "regime": hud_snap.regime.value,
+                "advice": advice,
+                "gauge_svg": gauge_svg,
+            }
+        )
+
+    @app.get("/api/runner/status")
+    async def runner_status_api(request: Request) -> JSONResponse:
+        if not _is_authenticated(request):
+            return JSONResponse({"ok": False, "error": "Unauthorized."}, status_code=401)
+        return JSONResponse(runner_manager.status().model_dump(mode="json"))
+
+    @app.post("/actions/runner/start", response_class=HTMLResponse)
+    async def runner_start(
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        acc_ref = form.get("account_ref", "").strip()
+        if ":" not in acc_ref:
+            err = "Format akun tidak valid." if active_lang == "id" else "Invalid account reference."
+            return JSONResponse({"ok": False, "error": err}, status_code=400)
+        exch, acc_id = acc_ref.split(":", maxsplit=1)
+        exch = exch.strip().lower()
+        acc_id = acc_id.strip()
+        symbol = form.get("symbol", "BTC/USDT:USDT").strip()
+        timeframe = form.get("timeframe", "15m").strip()
+        runner_mode = form.get("runner_mode", "shadow").strip().lower()
+        confirm_mainnet = form.get("confirm_mainnet_live") == "1"
+
+        stored_env = "mainnet"
+        if isinstance(storage, SQLiteAuditStorage):
+            env_row = storage.load_state_json(f"account_env:{exch}:{acc_id}")
+            if env_row is not None and isinstance(env_row.get("env_mode"), str):
+                stored_env = str(env_row["env_mode"]).strip().lower()
+
+        env_lit: Literal["mainnet", "demo", "sandbox"] = (
+            "demo" if stored_env == "demo" else ("sandbox" if stored_env == "sandbox" else "mainnet")
+        )
+        if runner_mode == "shadow":
+            rt_mode = RuntimeMode.SHADOW_DRY_RUN
+        elif runner_mode == "demo":
+            if env_lit == "mainnet":
+                msg = (
+                    "Akun ini tersimpan sebagai Mainnet. Pilih mode Shadow/Live atau "
+                    "daftarkan API key Demo Trading di Hubungkan Bursa."
+                    if active_lang == "id"
+                    else "This account is Mainnet; choose Shadow/Live or add a Demo key."
+                )
+                return JSONResponse({"ok": False, "error": msg}, status_code=400)
+            rt_mode = RuntimeMode.LIVE
+        elif runner_mode == "live":
+            if env_lit in ("demo", "sandbox"):
+                msg = (
+                    f"Akun bertipe '{env_lit}' tidak boleh menjalankan LIVE MAINNET."
+                    if active_lang == "id"
+                    else f"'{env_lit}' account cannot execute LIVE MAINNET."
+                )
+                return JSONResponse({"ok": False, "error": msg}, status_code=400)
+            if not confirm_mainnet:
+                msg = (
+                    "Centang konfirmasi sadar risiko untuk menjalankan LIVE MAINNET."
+                    if active_lang == "id"
+                    else "Check confirmation box for LIVE MAINNET execution."
+                )
+                return JSONResponse({"ok": False, "error": msg}, status_code=400)
+            rt_mode = RuntimeMode.LIVE
+        else:
+            return JSONResponse({"ok": False, "error": "Unsupported runner_mode."}, status_code=400)
+
+        try:
+            run_cfg = SessionRunConfig(
+                exchange_id=exch,
+                account_id=acc_id,
+                symbol=symbol,
+                timeframe=timeframe,
+                env_mode=env_lit,
+                runtime_mode=rt_mode,
+                equity_usdt=state.equity_usdt,
+                risk_per_trade_pct=state.risk_per_trade_pct,
+                max_leverage=state.max_leverage,
+                allow_real_mainnet_live=confirm_mainnet,
+            )
+            await runner_manager.start(run_cfg)
+        except (ValueError, RuntimeError) as exc:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return HTMLResponse(str(exc), status_code=400)
+
+        state.chart_exchange_id = exch
+        state.chart_symbol = normalize_chart_symbol(symbol)
+        state.chart_timeframe = timeframe
+        state.mode = (
+            WebMode.LIVE if (rt_mode == RuntimeMode.LIVE and env_lit == "mainnet") else WebMode.SHADOW
+        )
+        ok_msg = (
+            f"Runner dimulai ({runner_mode.upper()} / {state.chart_symbol})."
+            if active_lang == "id"
+            else f"Runner started ({runner_mode.upper()} / {state.chart_symbol})."
+        )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": ok_msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
+    @app.post("/actions/runner/stop", response_class=HTMLResponse)
+    async def runner_stop(
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> Response:
+        active_lang, _ = _resolve_lang(request, lang)
+        strings = get_ui_strings(active_lang)
+        if not _is_authenticated(request):
+            return HTMLResponse(
+                render_login_page(strings=strings, csp_nonce=guard.csp_nonce),
+                status_code=401,
+            )
+        form = await _parse_urlencoded_body(request)
+        if not _check_csrf(request, form):
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "Invalid CSRF token."}, status_code=403)
+            return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
+
+        await runner_manager.stop()
+        if state.mode == WebMode.LIVE:
+            state.mode = WebMode.SHADOW
+        msg = (
+            "Runner dihentikan dengan aman (Safe-Close)."
+            if active_lang == "id"
+            else "Runner stopped safely (Safe-Close)."
+        )
+        if _wants_json(request):
+            return JSONResponse({"ok": True, "message": msg, "reload": True})
+        return RedirectResponse(url=f"/?lang={strings.lang}", status_code=303)
+
     @app.post("/session/unlock", response_class=HTMLResponse)
     async def unlock_session(request: Request) -> Response:
         lang, _ = _resolve_lang(request, request.query_params.get("lang"))
@@ -395,7 +616,7 @@ def create_local_web_app(
             regime=state.active_regime,
             daily_drawdown_pct=state.daily_drawdown_pct,
             max_daily_drawdown_pct=state.max_daily_drawdown_pct,
-            macro_calendar=macro_calendar,
+            macro_calendar=active_calendar,
         )
         overlays = ChartOverlayLevels(
             entry_price=state.overlay_entry_price,
@@ -427,6 +648,7 @@ def create_local_web_app(
             open_positions=pos_tuple,
             recent_trades=storage.list_execution_telemetry(limit=10),
             hud_html=hud_html,
+            runner_status=runner_manager.status().model_dump(mode="json"),
         )
         resp = HTMLResponse(html)
         if guard.verify_session_token(request.query_params.get("token")):
@@ -890,9 +1112,9 @@ def create_local_web_app(
 
         if preview.requires_explicit_confirmation and form.get("confirm_high_leverage") != "1":
             warn_msg = (
-                "Centang konfirmasi sadar risiko untuk leverage di atas 5x."
+                "Centang konfirmasi sadar risiko untuk leverage > 5x atau risiko > 3%."
                 if active_lang == "id"
-                else "Check risk confirmation for leverage above 5x."
+                else "Check risk confirmation for leverage > 5x or risk > 3%."
             )
             if _wants_json(request):
                 return JSONResponse({"ok": False, "error": warn_msg}, status_code=400)

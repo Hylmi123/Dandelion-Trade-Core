@@ -4,7 +4,9 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field
 
 SUPPORTED_UI_LANGS: tuple[str, ...] = ("id", "en")
-_MAX_UI_RISK_PCT = Decimal("0.02")
+_MAX_UI_RISK_PCT = Decimal("0.10")
+_CAUTION_RISK_PCT = Decimal("0.02")
+_CONFIRM_RISK_PCT = Decimal("0.03")
 _MAX_UI_LEVERAGE = Decimal(25)
 _CAUTION_LEVERAGE = Decimal(3)
 _CONFIRM_LEVERAGE = Decimal(5)
@@ -66,8 +68,8 @@ _PRESETS: dict[RiskPresetId, RiskPresetSpec] = {
         preset_id=RiskPresetId.CUSTOM_ADVANCED,
         label_id="Kustom (Lanjutan)",
         label_en="Custom (Advanced)",
-        description_id="Atur manual hingga batas aman UI (2%/trade, maks 25x leverage).",
-        description_en="Customize manually up to UI limits (2%/trade, max 25x leverage).",
+        description_id="Atur manual hingga batas fleksibel UI (10%/trade, maks 25x leverage).",
+        description_en="Customize manually up to UI limits (10%/trade, max 25x leverage).",
         risk_per_trade_pct=Decimal("0.01"),
         max_leverage=Decimal(5),
         maker_first=True,
@@ -150,22 +152,38 @@ def compute_human_risk_preview(
         rounding=ROUND_HALF_UP,
     )
 
-    if max_leverage > _CONFIRM_LEVERAGE:
+    if max_leverage > _CONFIRM_LEVERAGE or risk_per_trade_pct > _CONFIRM_RISK_PCT:
         warning = RiskWarningLevel.HIGH_LEVERAGE_CONFIRM_REQUIRED
         needs_confirm = True
-        warn_id = (
-            f" | PERINGATAN TINGGI: leverage {max_leverage}x "
-            f"(gerak ~{approx_liq_pct}% bisa likuidasi!)"
-        )
-        warn_en = (
-            f" | HIGH RISK: {max_leverage}x leverage "
-            f"(~{approx_liq_pct}% move risks liquidation!)"
-        )
-    elif max_leverage > _CAUTION_LEVERAGE:
+        warn_parts_id: list[str] = []
+        warn_parts_en: list[str] = []
+        if max_leverage > _CONFIRM_LEVERAGE:
+            warn_parts_id.append(
+                f"leverage {max_leverage}x (gerak ~{approx_liq_pct}% bisa likuidasi!)"
+            )
+            warn_parts_en.append(
+                f"{max_leverage}x leverage (~{approx_liq_pct}% move risks liquidation!)"
+            )
+        if risk_per_trade_pct > _CONFIRM_RISK_PCT:
+            warn_parts_id.append(f"risiko {pct_display}%/trade > 3%")
+            warn_parts_en.append(f"risk {pct_display}%/trade > 3%")
+        warn_id = f" | PERINGATAN TINGGI: {', '.join(warn_parts_id)}"
+        warn_en = f" | HIGH RISK: {', '.join(warn_parts_en)}"
+    elif max_leverage > _CAUTION_LEVERAGE or risk_per_trade_pct > _CAUTION_RISK_PCT:
         warning = RiskWarningLevel.CAUTION
         needs_confirm = False
-        warn_id = f" | Hati-hati: leverage > 3x (estimasi jarak likuidasi ~{approx_liq_pct}%)."
-        warn_en = f" | Caution: leverage > 3x (approx. liquidation distance ~{approx_liq_pct}%)."
+        caution_parts_id: list[str] = []
+        caution_parts_en: list[str] = []
+        if max_leverage > _CAUTION_LEVERAGE:
+            caution_parts_id.append(f"leverage > 3x (jarak likuidasi ~{approx_liq_pct}%)")
+            caution_parts_en.append(
+                f"leverage > 3x (approx. liquidation distance ~{approx_liq_pct}%)"
+            )
+        if risk_per_trade_pct > _CAUTION_RISK_PCT:
+            caution_parts_id.append(f"risiko {pct_display}% > 2%")
+            caution_parts_en.append(f"risk {pct_display}% > 2%")
+        warn_id = f" | Hati-hati: {', '.join(caution_parts_id)}."
+        warn_en = f" | Caution: {', '.join(caution_parts_en)}."
     else:
         warning = RiskWarningLevel.SAFE
         needs_confirm = False

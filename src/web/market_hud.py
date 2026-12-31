@@ -1,10 +1,13 @@
+import asyncio
 import json
 import logging
 import math
+import urllib.request
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from html import escape
+from urllib.error import URLError
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,6 +27,7 @@ logger = logging.getLogger(__name__)
 ClockFn = Callable[[], datetime]
 PublicOhlcvFetcherFn = Callable[[str, str, str, int], Awaitable[Sequence[Sequence[object]]]]
 PublicSymbolsFetcherFn = Callable[[str], Awaitable[Sequence[str]]]
+PublicFgiFetcherFn = Callable[[], Awaitable[int | None]]
 
 ALLOWED_CHART_EXCHANGES: tuple[str, ...] = (
     "binanceusdm",
@@ -42,6 +46,7 @@ _EXCHANGE_SET = frozenset(ALLOWED_CHART_EXCHANGES)
 _TIMEFRAME_SET = frozenset(ALLOWED_CHART_TIMEFRAMES)
 _DEFAULT_CACHE_TTL_SECONDS = 10.0
 _DEFAULT_SYMBOLS_TTL_SECONDS = 300.0
+_DEFAULT_FGI_TTL_SECONDS = 900.0
 
 
 def _utc_now() -> datetime:
@@ -260,6 +265,53 @@ async def _default_public_symbols_fetcher(exchange_id: str) -> tuple[str, ...]:
                 )
 
 
+def _fetch_fgi_sync() -> int | None:
+    req = urllib.request.Request(
+        "https://api.alternative.me/fng/?limit=1",
+        headers={"User-Agent": "dandelion-trade-core/2.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read(4096).decode("utf-8", errors="ignore"))
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(rows, list) and rows:
+            raw_val = rows[0].get("value") if isinstance(rows[0], dict) else None
+            if raw_val is not None:
+                return max(0, min(100, int(str(raw_val).strip())))
+    except (URLError, TimeoutError, OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        logger.warning("Public FGI fetch unavailable: %s", type(exc).__name__)
+    return None
+
+
+async def _default_public_fgi_fetcher() -> int | None:
+    return await asyncio.to_thread(_fetch_fgi_sync)
+
+
+def estimate_regime_from_candles(candles: Sequence[MarketCandlePoint]) -> MarketRegime:
+    """Deterministically classify MarketRegime from recent OHLCV bars for HUD display."""
+    if len(candles) < 24:
+        return MarketRegime.WARMUP
+
+    window = candles[-21:]
+    closes = [c.close for c in window]
+    path_sum = sum(abs(closes[idx] - closes[idx - 1]) for idx in range(1, len(closes)))
+    net_move = abs(closes[-1] - closes[0])
+    ker = 0.0 if path_sum <= 0.0 else min(1.0, net_move / path_sum)
+
+    ranges = [(c.high - c.low) / c.close for c in candles[-20:]]
+    avg_range = sum(ranges) / len(ranges)
+    recent_range = sum(ranges[-5:]) / 5.0
+    last_range = ranges[-1]
+
+    if avg_range > 0.0 and last_range >= avg_range * 3.0:
+        return MarketRegime.STRESS_CROWDED
+    if avg_range > 0.0 and recent_range <= avg_range * 0.55 and ker < 0.25:
+        return MarketRegime.VOL_SQUEEZE
+    if ker >= 0.30:
+        return MarketRegime.TREND_UP if closes[-1] >= closes[0] else MarketRegime.TREND_DOWN
+    return MarketRegime.RANGE_SIDEWAYS
+
+
 def _parse_ohlcv_rows(raw_rows: Sequence[Sequence[object]]) -> tuple[MarketCandlePoint, ...]:
     by_ts: dict[int, MarketCandlePoint] = {}
     for row in raw_rows:
@@ -297,30 +349,37 @@ def _parse_ohlcv_rows(raw_rows: Sequence[Sequence[object]]) -> tuple[MarketCandl
 
 
 class PublicMarketDataCache:
-    """In-memory TTL cache serving public CCXT candles and symbols without API keys."""
+    """In-memory TTL cache serving public CCXT candles, symbols, and FGI without API keys."""
 
     def __init__(
         self,
         *,
         ttl_seconds: float = _DEFAULT_CACHE_TTL_SECONDS,
         symbols_ttl_seconds: float = _DEFAULT_SYMBOLS_TTL_SECONDS,
+        fgi_ttl_seconds: float = _DEFAULT_FGI_TTL_SECONDS,
         fetcher: PublicOhlcvFetcherFn | None = None,
         symbols_fetcher: PublicSymbolsFetcherFn | None = None,
+        fgi_fetcher: PublicFgiFetcherFn | None = None,
         clock: ClockFn | None = None,
     ) -> None:
         if ttl_seconds <= 0.0:
             raise ValueError("ttl_seconds must be > 0.")
         if symbols_ttl_seconds <= 0.0:
             raise ValueError("symbols_ttl_seconds must be > 0.")
+        if fgi_ttl_seconds <= 0.0:
+            raise ValueError("fgi_ttl_seconds must be > 0.")
         self._ttl_seconds = ttl_seconds
         self._symbols_ttl_seconds = symbols_ttl_seconds
+        self._fgi_ttl_seconds = fgi_ttl_seconds
         self._fetcher: PublicOhlcvFetcherFn = fetcher or _default_public_ohlcv_fetcher
         self._symbols_fetcher: PublicSymbolsFetcherFn = (
             symbols_fetcher or _default_public_symbols_fetcher
         )
+        self._fgi_fetcher: PublicFgiFetcherFn = fgi_fetcher or _default_public_fgi_fetcher
         self._clock: ClockFn = clock or _utc_now
         self._cache: dict[tuple[str, str, str, int], tuple[datetime, MarketCandlesResponse]] = {}
         self._symbols_cache: dict[str, tuple[datetime, MarketSymbolsResponse]] = {}
+        self._fgi_cache: tuple[datetime, int | None] | None = None
 
     def _resolve_cached_symbol_alias(self, exchange_id: str, norm_symbol: str) -> str:
         cached = self._symbols_cache.get(exchange_id)
@@ -335,6 +394,18 @@ class PublicMarketDataCache:
             if candidate in syms:
                 return candidate
         return norm_symbol
+
+    async def get_fgi_value(self) -> int | None:
+        now_utc = _ensure_utc(self._clock())
+        if self._fgi_cache is not None:
+            cached_at, cached_val = self._fgi_cache
+            if (now_utc - cached_at).total_seconds() < self._fgi_ttl_seconds:
+                return cached_val
+        val = await self._fgi_fetcher()
+        if val is not None or self._fgi_cache is None:
+            self._fgi_cache = (now_utc, val)
+            return val
+        return self._fgi_cache[1]
 
     async def get_symbols(self, *, exchange_id: str = "binanceusdm") -> MarketSymbolsResponse:
         norm_exch = exchange_id.strip().lower()
@@ -580,7 +651,8 @@ def render_fgi_gauge_svg(fgi_value: int | None, bucket: SentimentBucket) -> str:
     accent = _bucket_color(bucket)
     bucket_txt = escape(bucket.value.replace("_", " "))
     return (
-        "<svg viewBox='0 0 200 116' width='190' height='110' role='img' "
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 124' "
+        "width='200' height='118' role='img' style='font-family:system-ui,sans-serif' "
         f"aria-label='Fear and Greed {escape(val_txt)} {bucket_txt}'>"
         "<path d='M 24 92 A 76 76 0 0 1 56 31' fill='none' stroke='#ef4444' stroke-width='12'/>"
         "<path d='M 56 31 A 76 76 0 0 1 100 16' fill='none' stroke='#f97316' stroke-width='12'/>"
@@ -588,10 +660,10 @@ def render_fgi_gauge_svg(fgi_value: int | None, bucket: SentimentBucket) -> str:
         "<path d='M 144 31 A 76 76 0 0 1 176 92' fill='none' stroke='#22c55e' stroke-width='12'/>"
         f"<line x1='100' y1='92' x2='{nx:.1f}' y2='{ny:.1f}' "
         "stroke='#f8fafc' stroke-width='3' stroke-linecap='round'/>"
-        f"<circle cx='100' cy='92' r='6' fill='{accent}'/>"
-        f"<text x='100' y='80' text-anchor='middle' fill='#f8fafc' "
+        f"<circle cx='100' cy='92' r='5' fill='{accent}'/>"
+        f"<text x='100' y='77' text-anchor='middle' fill='#f8fafc' "
         f"font-size='20' font-weight='700'>{escape(val_txt)}</text>"
-        f"<text x='100' y='111' text-anchor='middle' fill='{accent}' "
+        f"<text x='100' y='115' text-anchor='middle' fill='{accent}' "
         f"font-size='11' font-weight='700'>{bucket_txt}</text></svg>"
     )
 
@@ -727,10 +799,10 @@ def render_market_chart_and_hud_html(
         f"<p class='hint' style='margin:6px 0 0'>{overlay_hint}</p></div>"
         "<div class='hud-grid'>"
         f"<div class='card'><h4 style='margin:0 0 6px'>{fgi_title}</h4>"
-        f"<div class='fgi-gauge-wrap'>{gauge_svg}</div>"
-        f"<p style='margin:6px 0 4px'><span class='badge info'>"
+        f"<div id='dtc-fgi-gauge-wrap' class='fgi-gauge-wrap'>{gauge_svg}</div>"
+        "<p style='margin:6px 0 4px'><span id='dtc-hud-regime-badge' class='badge info'>"
         f"{escape(hud.regime.value)}</span></p>"
-        f"<p style='margin:0;font-size:13px'>{escape(advice_txt)}</p></div>"
+        f"<p id='dtc-hud-advice' style='margin:0;font-size:13px'>{escape(advice_txt)}</p></div>"
         f"<div class='card'><h4 style='margin:0 0 10px'>{dd_title}</h4>"
         f"<span class='badge {dd_cls}'>{dd_ratio:.1f}%</span>"
         "<div class='dd-track'>"
