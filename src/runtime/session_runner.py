@@ -3,7 +3,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, cast
@@ -83,10 +83,10 @@ class _CCXTTimeClient:
     async def fetch_time(self) -> int:
         fn = getattr(self._raw, "fetch_time", None)
         if not callable(fn):
-            raise RuntimeError("CCXT client missing fetch_time().")
+            raise TypeError("CCXT client missing fetch_time method.")
         res = await cast(Callable[[], Awaitable[object]], fn)()
         if not isinstance(res, (int, float, str)):
-            raise RuntimeError(f"Unexpected fetch_time() result: {res!r}")
+            raise TypeError(f"Unexpected fetch_time() result: {res!r}")
         return int(res)
 
 
