@@ -1,0 +1,108 @@
+name: Build Desktop Distributions
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform_name: windows-x64
+            archive_name: dandelion-trade-core-windows-x64.zip
+            venv_python: .venv/Scripts/python.exe
+            exe_path: dist/dandelion-trade-core/dandelion-trade-core.exe
+          - os: macos-latest
+            platform_name: macos-arm64
+            archive_name: dandelion-trade-core-macos-arm64.zip
+            venv_python: .venv/bin/python
+            exe_path: dist/dandelion-trade-core/dandelion-trade-core
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Sync locked runtime dependencies
+        run: uv sync --locked --no-dev --python 3.11
+
+      - name: Install PyInstaller into build environment
+        run: uv pip install --python "${{ matrix.venv_python }}" pyinstaller
+
+      - name: Build --onedir desktop bundle
+        shell: bash
+        run: |
+          ${{ matrix.venv_python }} -m PyInstaller \
+            --noconfirm \
+            --clean \
+            --onedir \
+            --console \
+            --name dandelion-trade-core \
+            --paths . \
+            --copy-metadata dandelion-trade-core \
+            --collect-binaries talib \
+            --collect-data ccxt \
+            --collect-submodules uvicorn \
+            --hidden-import talib._ta_lib \
+            --hidden-import talib.stream \
+            --hidden-import ccxt.async_support \
+            src/web/launcher.py
+
+      - name: Smoke test frozen executable
+        shell: bash
+        run: ./${{ matrix.exe_path }} --help
+
+      - name: Package Windows zip archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/dandelion-trade-core -DestinationPath "${{ matrix.archive_name }}" -Force
+
+      - name: Package macOS zip archive (preserve permissions and symlinks)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/dandelion-trade-core "${{ matrix.archive_name }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform_name }}
+          path: ${{ matrix.archive_name }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" artifacts/*.zip \
+            --title "Dandelion Trade Core $TAG_NAME" \
+            --notes "Standalone desktop builds (--onedir) for Windows (x64) and macOS (Apple Silicon arm64). Unsigned build notice: Windows SmartScreen may ask 'More info -> Run anyway'; macOS users may need right-click -> Open or run: xattr -dr com.apple.quarantine dandelion-trade-core"
