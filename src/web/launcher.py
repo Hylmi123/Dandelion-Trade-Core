@@ -1,6 +1,8 @@
 import argparse
+import getpass
 import os
 import secrets
+import sys
 import threading
 import urllib.request
 import webbrowser
@@ -17,6 +19,7 @@ from src.execution.circuit_breaker import CircuitBreaker
 from src.runtime.single_instance import SingleInstanceLock, is_localhost_port_free
 from src.security.key_formats import PassphraseDerivedKeyConfig, PassphraseDerivedKeyProvider
 from src.security.vault import CredentialVault, KeyEncryptionProvider, LocalEnvKeyProvider
+from src.security.vault_models import KeyProviderError
 from src.storage.repositories import StorageAuditSinkAdapter
 from src.storage.sqlite_store import SQLiteAuditStorage
 from src.version import APP_VERSION
@@ -31,6 +34,7 @@ from src.web.session_security import LocalSessionGuard
 ClockFn = Callable[[], datetime]
 _DEFAULT_DATA_DIR = Path.home() / ".dandelion"
 _KDF_STATE_KEY = "vault:kdf_config"
+_MIN_PASSPHRASE_LENGTH = 8
 
 
 class LocalWebLaunchConfig(BaseModel):
@@ -104,12 +108,13 @@ def build_launch_url(port: int, session_token: str, *, lang: str = "id") -> str:
     return f"http://127.0.0.1:{port}/?token={session_token}&lang={lang}"
 
 
-def _init_key_provider(
+def init_vault_key_provider(
     storage: SQLiteAuditStorage,
     *,
     master_passphrase: str | None,
-    scrypt_n: int,
+    scrypt_n: int = 32_768,
 ) -> KeyEncryptionProvider:
+    """Initialize persistent Scrypt KDF provider when passphrase exists, else ephemeral key."""
     if not master_passphrase:
         return LocalEnvKeyProvider(
             {"ephemeral-v1": secrets.token_bytes(32)},
@@ -134,6 +139,54 @@ def _init_key_provider(
     return provider
 
 
+def prompt_interactive_passphrase(data_dir: Path) -> str | None:
+    """Prompt operator in interactive console so saved Vault keys survive restarts."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    db_file = data_dir / "dandelion.db"
+    has_kdf = False
+    if db_file.exists():
+        probe = SQLiteAuditStorage(db_file)
+        try:
+            has_kdf = probe.load_state_json(_KDF_STATE_KEY) is not None
+        finally:
+            probe.close()
+
+    if has_kdf:
+        print(
+            "\n[Vault] Database terenkripsi ditemukan.\n"
+            "        (Karakter sengaja tidak tampil di layar saat diketik demi keamanan.)"
+        )
+        entered = getpass.getpass(
+            "Master Passphrase (kosongkan hanya untuk sesi baru sementara): "
+        ).strip()
+        return entered or None
+
+    print(
+        "\n[Vault] Buat Master Passphrase agar API Key tersimpan permanen lintas restart.\n"
+        f"        Syarat: minimal {_MIN_PASSPHRASE_LENGTH} karakter.\n"
+        "        (Karakter sengaja tidak tampil di layar saat diketik demi keamanan.)"
+    )
+    while True:
+        entered = getpass.getpass(
+            f"Master Passphrase baru (min {_MIN_PASSPHRASE_LENGTH} karakter, "
+            "kosongkan = mode sementara): "
+        ).strip()
+        if not entered:
+            return None
+        if len(entered) < _MIN_PASSPHRASE_LENGTH:
+            print(
+                f"[ERROR] Passphrase minimal {_MIN_PASSPHRASE_LENGTH} karakter "
+                f"(saat ini {len(entered)} karakter). Silakan coba lagi."
+            )
+            continue
+        confirm = getpass.getpass("Ulangi Master Passphrase: ").strip()
+        if entered != confirm:
+            print("[ERROR] Passphrase tidak cocok. Silakan coba lagi.")
+            continue
+        return entered
+
+
 def build_local_runtime_bundle(
     config: LocalWebLaunchConfig | None = None,
     *,
@@ -153,15 +206,15 @@ def build_local_runtime_bundle(
     try:
         port = find_available_port(cfg.preferred_port, max_scan=cfg.max_port_scan)
         storage = SQLiteAuditStorage(cfg.data_dir / "dandelion.db")
-    except OSError:
+        key_provider = init_vault_key_provider(
+            storage,
+            master_passphrase=master_passphrase,
+            scrypt_n=cfg.scrypt_n,
+        )
+    except (OSError, KeyProviderError, ValueError):
         lock.release()
         raise
 
-    key_provider = _init_key_provider(
-        storage,
-        master_passphrase=master_passphrase,
-        scrypt_n=cfg.scrypt_n,
-    )
     sink = StorageAuditSinkAdapter(storage)
     vault = CredentialVault(key_provider, audit_sink=sink, clock=clock)
     loaded_creds = storage.load_encrypted_credentials()
@@ -206,6 +259,8 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
     passphrase = os.environ.get("DANDELION_MASTER_PASSPHRASE", "").strip() or None
+    if passphrase is None:
+        passphrase = prompt_interactive_passphrase(args.data_dir)
     cfg = LocalWebLaunchConfig(
         data_dir=args.data_dir,
         preferred_port=args.port,

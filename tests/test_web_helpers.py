@@ -74,10 +74,21 @@ def test_risk_presets_and_human_usdt_idr_preview() -> None:
     assert high_preview.warning_level == RiskWarningLevel.HIGH_LEVERAGE_CONFIRM_REQUIRED
     assert high_preview.requires_explicit_confirmation is True
 
+    # Flexible risk up to 10%: 5% is valid but requires explicit confirmation (> 3%)
+    flexible_preview = compute_human_risk_preview(
+        equity_usdt=Decimal(100),
+        risk_per_trade_pct=Decimal("0.05"),
+        max_leverage=Decimal(2),
+    )
+    assert flexible_preview.warning_level == RiskWarningLevel.HIGH_LEVERAGE_CONFIRM_REQUIRED
+    assert flexible_preview.requires_explicit_confirmation is True
+    assert flexible_preview.max_loss_usdt == Decimal("5.00")
+
+    # Values exceeding the 10% UI ceiling must raise ValueError
     with pytest.raises(ValueError, match="risk_per_trade_pct"):
         compute_human_risk_preview(
             equity_usdt=Decimal(100),
-            risk_per_trade_pct=Decimal("0.05"),
+            risk_per_trade_pct=Decimal("0.15"),
             max_leverage=Decimal(2),
         )
 

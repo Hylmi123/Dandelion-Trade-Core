@@ -89,6 +89,141 @@ def render_login_page(*, strings: UIStrings, csp_nonce: str, error_msg: str = ""
     )
 
 
+def _render_runner_card(
+    *,
+    lang: str,
+    csrf_token: str,
+    connected_accounts: tuple[tuple[str, str, str, bool], ...],
+    runner_status: dict[str, object] | None,
+) -> str:
+    is_id = lang == "id"
+    status = runner_status or {}
+    running = bool(status.get("running", False))
+    cycles = int(str(status.get("cycles_completed", 0) or 0))
+    last_err = str(status.get("last_error") or "")
+    title = "Kontrol Mesin Trading (Demo / Live)" if is_id else "Trading Runner (Demo / Live)"
+    badge = (
+        f"<span id='dtc-runner-badge' class='badge ok'>{'AKTIF' if is_id else 'ACTIVE'}</span>"
+        if running
+        else f"<span id='dtc-runner-badge' class='badge info'>{'SIAP' if is_id else 'IDLE'}</span>"
+    )
+
+    if not connected_accounts:
+        no_acc = (
+            "Hubungkan minimal 1 API key di menu Hubungkan Bursa untuk menyalakan runner."
+            if is_id
+            else "Connect at least 1 API key in Connect Exchange to start the runner."
+        )
+        return (
+            f"<div class='card'><div class='chart-head'><h3 style='margin:0'>{title}</h3>"
+            f"{badge}</div><p class='hint' style='margin-top:10px'>{no_acc}</p></div>"
+        )
+
+    active_exch = str(status.get("exchange_id") or "").strip().lower()
+    active_acc = str(status.get("account_id") or "").strip()
+    active_ref = f"{active_exch}:{active_acc}" if active_exch and active_acc else ""
+    active_sym = str(status.get("symbol") or "BTC/USDT:USDT").strip().upper()
+    active_tf = str(status.get("timeframe") or "15m").strip()
+    active_rt = str(status.get("runtime_mode") or "")
+    active_env = str(status.get("env_mode") or "")
+    if active_rt == "SHADOW_DRY_RUN":
+        active_mode = "shadow"
+    elif active_rt == "LIVE" and active_env in ("demo", "sandbox"):
+        active_mode = "demo"
+    elif active_rt == "LIVE":
+        active_mode = "live"
+    else:
+        active_mode = "shadow"
+
+    dis = " disabled" if running else ""
+    acc_opts = "".join(
+        f"<option value='{escape(exch)}:{escape(acc)}'"
+        f"{' selected' if f'{exch}:{acc}' == active_ref else ''}>"
+        f"{escape(acc)} ({escape(exch)})</option>"
+        for acc, exch, _fp, _paused in connected_accounts
+    )
+    tf_opts = "".join(
+        f"<option value='{tf}'{' selected' if tf == active_tf else ''}>{tf}</option>"
+        for tf in ("5m", "15m", "1h", "4h")
+    )
+    mode_opts = (
+        f"<option value='shadow'{' selected' if active_mode == 'shadow' else ''}>"
+        f"{'SHADOW (Simulasi Data Live, 0 Order)' if is_id else 'SHADOW (Dry Run)'}</option>"
+        f"<option value='demo'{' selected' if active_mode == 'demo' else ''}>"
+        f"{'DEMO / TESTNET (Eksekusi API Demo)' if is_id else 'DEMO / TESTNET'}</option>"
+        f"<option value='live'{' selected' if active_mode == 'live' else ''}>"
+        f"{'LIVE MAINNET (Uang Nyata)' if is_id else 'LIVE MAINNET (Real Money)'}</option>"
+    )
+    btn_start = "Mulai Runner" if is_id else "Start Runner"
+    btn_stop = "Hentikan Runner (Safe-Close)" if is_id else "Stop Runner (Safe-Close)"
+    conf_lbl = (
+        "Konfirmasi sadar risiko eksekusi uang nyata pada LIVE MAINNET"
+        if is_id
+        else "Confirm real-money LIVE MAINNET execution"
+    )
+    err_html = (
+        f"<p id='dtc-runner-err' class='hint' style='color:#fca5a5'>{escape(last_err)}</p>"
+        if last_err
+        else "<p id='dtc-runner-err' class='hint'></p>"
+    )
+    info_txt = f"Siklus selesai: {cycles}" if is_id else f"Cycles completed: {cycles}"
+    last_step = status.get("last_step")
+    if isinstance(last_step, dict):
+        ls_sym = str(last_step.get("symbol") or "")
+        ls_reg = str(last_step.get("regime") or "")
+        ls_act = str(last_step.get("action") or "")
+        ls_score = float(str(last_step.get("score") or 0.0))
+        info_txt += f" | {ls_sym} {ls_reg} -> {ls_act} (score {ls_score:.1f})"
+
+    if running:
+        action_html = (
+            f"<form method='post' action='/actions/runner/stop?lang={escape(lang)}' "
+            "data-ajax='true' style='margin:0'>"
+            f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+            f"<button type='submit' class='btn-warn'>{btn_stop}</button></form>"
+        )
+        form_wrap = (
+            "<div class='grid-4' style='margin-bottom:10px'>"
+            f"<div><label>{'Akun' if is_id else 'Account'}</label>"
+            f"<select{dis}>{acc_opts}</select></div>"
+            "<div><label>Symbol</label>"
+            f"<input type='text' value='{escape(active_sym)}'{dis}></div>"
+            "<div><label>Timeframe</label>"
+            f"<select{dis}>{tf_opts}</select></div>"
+            f"<div><label>{'Mode Eksekusi' if is_id else 'Execution Mode'}</label>"
+            f"<select id='dtc-runner-mode'{dis}>{mode_opts}</select></div></div>"
+            f"{action_html}"
+        )
+    else:
+        conf_disp = "flex" if active_mode == "live" else "none"
+        form_wrap = (
+            f"<form method='post' action='/actions/runner/start?lang={escape(lang)}' "
+            "data-ajax='true' class='grid-4' style='margin-bottom:10px'>"
+            f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
+            f"<div><label>{'Akun' if is_id else 'Account'}</label>"
+            f"<select name='account_ref'>{acc_opts}</select></div>"
+            "<div><label>Symbol</label>"
+            f"<input type='text' name='symbol' value='{escape(active_sym)}' required></div>"
+            "<div><label>Timeframe</label>"
+            f"<select name='timeframe'>{tf_opts}</select></div>"
+            f"<div><label>{'Mode Eksekusi' if is_id else 'Execution Mode'}</label>"
+            f"<select id='dtc-runner-mode' name='runner_mode'>{mode_opts}</select></div>"
+            "<div style='grid-column:1 / -1'>"
+            f"<label id='dtc-runner-mainnet-wrap' class='check-row' style='display:{conf_disp}'>"
+            "<input type='checkbox' name='confirm_mainnet_live' value='1'> "
+            f"<span>{conf_lbl}</span></label>"
+            "<div style='display:flex;gap:10px;flex-wrap:wrap;margin-top:8px'>"
+            f"<button type='submit' class='btn-ok'>{btn_start}</button></div></div></form>"
+        )
+
+    return (
+        f"<div class='card'><div class='chart-head'><h3 style='margin:0'>{title}</h3>"
+        f"{badge}</div>"
+        f"<p id='dtc-runner-summary' class='hint' style='margin-top:8px'>{escape(info_txt)}</p>"
+        f"{err_html}{form_wrap}</div>"
+    )
+
+
 def render_dashboard_page(
     *,
     strings: UIStrings,
@@ -106,6 +241,7 @@ def render_dashboard_page(
     open_positions: tuple[tuple[str, str, str, str, str], ...] = (),
     recent_trades: tuple[ExecutionTelemetry, ...] = (),
     hud_html: str = "",
+    runner_status: dict[str, object] | None = None,
     flash_msg: str = "",
     flash_ok: bool = True,
 ) -> str:
@@ -157,11 +293,10 @@ def render_dashboard_page(
         f"Recorded executions: <strong>{audit_counts.get('execution_telemetry', 0)}</strong>"
     )
     mode_hint = (
-        "Catatan: Mode SHADOW/UI hanya memantau & simulasi; eksekusi uang nyata "
-        "berjalan lewat runner akun atau sesi live terkonfirmasi."
+        "Catatan: Mode SHADOW/UI hanya memantau & simulasi; gunakan Kontrol Mesin Trading "
+        "di bawah untuk menjalankan loop Demo/Sandbox atau Live."
         if is_id
-        else "Note: SHADOW/UI mode monitors & simulates safely; real-money order loops "
-        "require an active confirmed live session runner."
+        else "Note: SHADOW/UI mode monitors safely; use Trading Runner below for Demo or Live."
     )
 
     stepper_html = ""
@@ -254,6 +389,12 @@ def render_dashboard_page(
         f"<button type='submit' class='btn-danger'>{escape(strings.kill_modal_confirm)}</button>"
         "</form></div></div></div>"
     )
+    runner_card = _render_runner_card(
+        lang=strings.lang,
+        csrf_token=csrf_token,
+        connected_accounts=connected_accounts,
+        runner_status=runner_status,
+    )
 
     body = (
         f"<div class='card'><div class='badge {safe_cls}'>{escape(safe_title)}</div>"
@@ -266,7 +407,7 @@ def render_dashboard_page(
         f"<button type='submit' class='btn-warn'>{escape(pause_label)}</button></form>"
         "<button type='button' id='btn-open-kill-modal' class='btn-danger'>"
         f"{escape(strings.kill_switch_button)}</button>{reset_kill_html}</div></div>"
-        f"{stepper_html}{hud_html}"
+        f"{stepper_html}{runner_card}{hud_html}"
         f"<div class='card'><h3>{escape(strings.connected_accounts_title)} "
         f"{_tooltip(strings.connected_accounts_tip)}</h3>"
         "<div class='table-scroll'><table><thead><tr>"
@@ -486,11 +627,16 @@ def render_risk_page(
     eq_val = escape(str(preview.equity_usdt))
     pct_val = escape(str(preview.risk_pct_display))
     lev_val = escape(str(preview.max_leverage))
-    high_disp = "flex" if preview.max_leverage > Decimal(5) else "none"
+    high_disp = "flex" if preview.requires_explicit_confirmation else "none"
 
     heading = "Kalkulator Risiko Nyata (USDT & Rupiah)" if is_id else "Risk Calculator (USDT & IDR)"
     lbl_eq = "Modal Sesi (USDT)" if is_id else "Session Equity (USDT)"
-    lbl_rp = "Risiko per Trade (%)" if is_id else "Risk per Trade (%)"
+    lbl_rp = "Risiko per Trade (% — maks 10%)" if is_id else "Risk per Trade (% — max 10%)"
+    rp_note = (
+        "Risiko di atas 2% meningkatkan fluktuasi; di atas 3% wajib centang konfirmasi."
+        if is_id
+        else "Risk above 2% increases drawdown; above 3% requires explicit confirmation."
+    )
     lbl_lev = "Batas Leverage Maksimum (1 - 25x)" if is_id else "Max Leverage Cap (1 - 25x)"
     lev_note = (
         "Leverage di atas 3x meningkatkan risiko; di atas 5x wajib centang konfirmasi."
@@ -498,9 +644,9 @@ def render_risk_page(
         else "Leverage above 3x increases risk; above 5x requires explicit confirmation."
     )
     lbl_conf = (
-        "Saya sadar risiko likuidasi jika memilih leverage di atas 5x"
+        "Saya sadar risiko rugi besar/likuidasi jika leverage > 5x atau risiko > 3%"
         if is_id
-        else "I understand liquidation risk for leverage above 5x"
+        else "I understand high loss/liquidation risk for leverage > 5x or risk > 3%"
     )
     btn_txt = "Hitung & Terapkan Risiko" if is_id else "Calculate & Apply Risk"
 
@@ -514,11 +660,15 @@ def render_risk_page(
         f"<input id='risk-equity-input' type='text' name='equity_usdt' value='{eq_val}' required>"
         f"<label>{lbl_rp}</label>"
         f"<input id='risk-pct-input' type='text' name='risk_pct_display' value='{pct_val}' required>"
+        f"<p class='hint'>{rp_note}</p>"
         "<div class='quick-row'>"
         "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='0.25'>0.25%</button>"
         "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='0.5'>0.5%</button>"
         "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='1'>1%</button>"
         "<button type='button' class='btn-sm btn-ghost quick-pct-btn' data-val='2'>2%</button>"
+        "<button type='button' class='btn-sm btn-warn quick-pct-btn' data-val='3'>3%</button>"
+        "<button type='button' class='btn-sm btn-danger quick-pct-btn' data-val='5'>5%</button>"
+        "<button type='button' class='btn-sm btn-danger quick-pct-btn' data-val='10'>10%</button>"
         "</div>"
         f"<label>{lbl_lev}</label>"
         f"<input id='risk-lev-input' type='text' name='max_leverage' value='{lev_val}' required>"
