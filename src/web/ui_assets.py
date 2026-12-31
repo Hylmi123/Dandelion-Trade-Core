@@ -64,6 +64,22 @@ align-items:center;justify-content:center;padding:16px}
 .modal-bg.open{display:flex}
 .modal-card{background:#162033;border:1px solid #dc2626;border-radius:14px;max-width:440px;
 width:100%;padding:20px}
+.chart-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.chart-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.chart-toolbar select{width:auto;min-width:140px;margin:0;padding:6px 10px}
+.tf-group{display:flex;gap:6px;flex-wrap:wrap}
+.chart-wrap{width:100%;background:#0b1220;border:1px solid #26354d;border-radius:10px;padding:8px}
+#dtc-candle-canvas{display:block;width:100%;height:auto;max-height:320px}
+.hud-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;
+margin-bottom:16px;align-items:stretch}
+.hud-grid .card{margin-bottom:0;display:flex;flex-direction:column;height:100%}
+.fgi-gauge-wrap{display:flex;justify-content:center;align-items:center;padding:2px 0}
+.dd-track{width:100%;height:14px;background:#0b1220;border:1px solid #26354d;
+border-radius:999px;overflow:hidden;margin-top:10px}
+.dd-fill{height:100%;border-radius:999px;transition:width .25s}
+.dd-fill.ok{background:#10b981}.dd-fill.warn{background:#f59e0b}.dd-fill.danger{background:#ef4444}
+.countdown-val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;
+font-weight:700;letter-spacing:.5px;color:#f8fafc;margin-top:10px}
 @media(max-width:640px){.wrap{padding:12px}nav{padding:10px}.grid-4{grid-template-columns:1fr}}
 """
 
@@ -288,5 +304,151 @@ UI_JS = """
       showToast('Preset: '+btn.textContent,true);
     });
   });
+  const canvas=document.getElementById('dtc-candle-canvas');
+  if(canvas&&canvas.getContext){
+    const ctx=canvas.getContext('2d');
+    const symSel=document.getElementById('dtc-chart-symbol');
+    const exSel=document.getElementById('dtc-chart-exchange');
+    const statusEl=document.getElementById('dtc-chart-status');
+    const refreshBtn=document.getElementById('dtc-chart-refresh');
+    const overlayEl=document.getElementById('dtc-chart-overlay');
+    const overlay=overlayEl?JSON.parse(overlayEl.textContent||'{}'):{};
+    let activeTf=canvas.dataset.defaultTf||'15m';
+    function drawEmpty(msg){
+      ctx.fillStyle='#0b1220';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle='#94a3b8';
+      ctx.font='14px system-ui,sans-serif';
+      ctx.textAlign='center';
+      ctx.fillText(msg,canvas.width/2,canvas.height/2);
+    }
+    function drawCandles(candles){
+      const w=canvas.width;const h=canvas.height;
+      const padL=12;const padR=86;const padT=18;const padB=24;
+      const plotW=w-padL-padR;const plotH=h-padT-padB;
+      ctx.fillStyle='#0b1220';
+      ctx.fillRect(0,0,w,h);
+      if(!candles||!candles.length){drawEmpty('No candle data available');return;}
+      let minP=Infinity;let maxP=-Infinity;
+      candles.forEach((c)=>{
+        if(c.low<minP)minP=c.low;
+        if(c.high>maxP)maxP=c.high;
+      });
+      const ovKeys=[
+        ['entry','#3b82f6','ENTRY'],
+        ['tp','#22c55e','TP'],
+        ['sl','#ef4444','SL'],
+        ['mark_price','#f59e0b','MARK']
+      ];
+      ovKeys.forEach(([k])=>{
+        const v=overlay[k];
+        if(typeof v==='number'&&isFinite(v)&&v>0){
+          if(v>=minP*0.8&&v<=maxP*1.2){
+            if(v<minP)minP=v;
+            if(v>maxP)maxP=v;
+          }
+        }
+      });
+      const span=Math.max(maxP-minP,maxP*0.001,1e-6);
+      const lo=minP-span*0.08;const hi=maxP+span*0.08;
+      const yOf=(p)=>padT+plotH-((p-lo)/(hi-lo))*plotH;
+      ctx.strokeStyle='#1e293b';ctx.lineWidth=1;
+      ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#94a3b8';ctx.textAlign='left';
+      for(let i=0;i<=4;i++){
+        const pv=lo+((hi-lo)*i)/4;
+        const y=yOf(pv);
+        ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
+        ctx.fillText(pv.toFixed(pv>=100?1:4),w-padR+6,y+4);
+      }
+      const step=plotW/candles.length;
+      const bodyW=Math.max(2,step*0.64);
+      candles.forEach((c,idx)=>{
+        const cx=padL+idx*step+step/2;
+        const up=c.close>=c.open;
+        const col=up?'#10b981':'#ef4444';
+        ctx.strokeStyle=col;ctx.fillStyle=col;ctx.lineWidth=1.2;
+        ctx.beginPath();ctx.moveTo(cx,yOf(c.high));ctx.lineTo(cx,yOf(c.low));ctx.stroke();
+        const yO=yOf(c.open);const yC=yOf(c.close);
+        const top=Math.min(yO,yC);const bh=Math.max(1.5,Math.abs(yC-yO));
+        ctx.fillRect(cx-bodyW/2,top,bodyW,bh);
+      });
+      const lastP=candles[candles.length-1].close;
+      const ly=yOf(lastP);
+      ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle='#cbd5e1';
+      ctx.beginPath();ctx.moveTo(padL,ly);ctx.lineTo(w-padR,ly);ctx.stroke();
+      ctx.restore();
+      ovKeys.forEach(([k,color,label])=>{
+        const v=overlay[k];
+        if(typeof v!=='number'||!isFinite(v)||v<=0)return;
+        const y=Math.max(padT,Math.min(padT+plotH,yOf(v)));
+        ctx.save();ctx.setLineDash([6,4]);ctx.strokeStyle=color;ctx.lineWidth=1.5;
+        ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle=color;ctx.fillRect(padL+4,y-14,44,13);
+        ctx.fillStyle='#020617';ctx.font='bold 9px system-ui,sans-serif';
+        ctx.fillText(label,padL+8,y-4);
+      });
+      ctx.fillStyle='#64748b';ctx.font='10px ui-monospace,monospace';ctx.textAlign='center';
+      const firstTs=new Date(candles[0].timestamp_ms).toISOString().slice(11,16);
+      const lastTs=new Date(candles[candles.length-1].timestamp_ms).toISOString().slice(11,16);
+      ctx.fillText(firstTs+'Z',padL+24,h-6);
+      ctx.fillText(lastTs+'Z',w-padR-24,h-6);
+    }
+    async function loadCandles(){
+      const sym=symSel?symSel.value:'BTC/USDT:USDT';
+      const exch=exSel?exSel.value:'binanceusdm';
+      const qs=new URLSearchParams({symbol:sym,exchange_id:exch,timeframe:activeTf,limit:'80'});
+      try{
+        const res=await fetch('/api/market/candles?'+qs.toString(),{credentials:'same-origin'});
+        if(!res.ok){
+          if(statusEl){statusEl.className='badge danger';statusEl.textContent='HTTP '+res.status;}
+          drawEmpty('Unable to load candles');
+          return;
+        }
+        const data=await res.json();
+        drawCandles(data.candles||[]);
+        if(statusEl){
+          const ok=(data.candles||[]).length>0;
+          statusEl.className='badge '+(ok?(data.cached?'warn':'ok'):'danger');
+          const tag=data.cached?'CACHED':(data.source==='unavailable'?'OFFLINE':'LIVE');
+          statusEl.textContent=tag+' ('+activeTf+')';
+        }
+      }catch(_err){
+        if(statusEl){statusEl.className='badge danger';statusEl.textContent='OFFLINE';}
+        drawEmpty('Offline - waiting for connection');
+      }
+    }
+    document.querySelectorAll('.tf-btn').forEach((btn)=>{
+      btn.addEventListener('click',()=>{
+        activeTf=btn.dataset.tf||'15m';
+        document.querySelectorAll('.tf-btn').forEach((b)=>{
+          b.className='btn-sm tf-btn '+(b===btn?'btn-ok':'btn-ghost');
+        });
+        loadCandles();
+      });
+    });
+    if(symSel)symSel.addEventListener('change',loadCandles);
+    if(exSel)exSel.addEventListener('change',loadCandles);
+    if(refreshBtn)refreshBtn.addEventListener('click',loadCandles);
+    loadCandles();
+    setInterval(loadCandles,10000);
+  }
+  const cdEl=document.getElementById('dtc-macro-countdown');
+  if(cdEl&&cdEl.dataset.eventUtc){
+    const targetMs=Date.parse(cdEl.dataset.eventUtc);
+    function tickCountdown(){
+      if(!isFinite(targetMs))return;
+      const diffSec=Math.max(0,Math.floor((targetMs-Date.now())/1000));
+      if(diffSec<=0){cdEl.textContent='LIVE / 00:00:00';return;}
+      const d=Math.floor(diffSec/86400);
+      const h=Math.floor((diffSec%86400)/3600);
+      const m=Math.floor((diffSec%3600)/60);
+      const s=diffSec%60;
+      const pad=(n)=>String(n).padStart(2,'0');
+      cdEl.textContent=(d>0?(d+'d '):'')+pad(h)+':'+pad(m)+':'+pad(s);
+    }
+    tickCountdown();
+    setInterval(tickCountdown,1000);
+  }
 })();
 """
