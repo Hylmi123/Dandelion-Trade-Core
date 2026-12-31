@@ -2,8 +2,6 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import cast
 
-import ccxt
-
 from src.adapters.ccxt_futures import create_ccxt_futures_client
 from src.adapters.venue_drivers import (
     UnknownVenueDriverError,
@@ -203,14 +201,7 @@ class CCXTLiveOrderClient:
                             if oid is not None:
                                 seen_ids.add(str(oid))
                             merged.append(row)
-                except (
-                    ccxt.BaseError,
-                    OSError,
-                    RuntimeError,
-                    TypeError,
-                    ValueError,
-                    KeyError,
-                ) as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Trigger open orders query skipped [exch=%s]: %s",
                         self._exchange_id,
