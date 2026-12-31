@@ -23,7 +23,7 @@ Deterministic, rule-based multi-account algorithmic trading engine and non-discr
 ## 2. Quick Start
 
 ### Option A: Standalone Desktop Binary (Zero-Setup)
-Download the latest standalone distribution from [GitHub Releases](https://github.com/your-org/dandelion-trade-core/releases/tag/v2.0.0):
+Download the latest standalone distribution from [GitHub Releases]((https://github.com/Hylmi123/Dandelion-Trade-Core/releases/tag/v2.0.0)):
 - **Windows (`x64`)**: Extract `dandelion-trade-core-windows-x64.zip` and double-click `dandelion-trade-core.exe`. *(If SmartScreen warns, click "More info" -> "Run anyway")*.
 - **macOS (`arm64`)**: Extract `dandelion-trade-core-macos-arm64.zip` and launch the executable. *(Run `xattr -dr com.apple.quarantine dandelion-trade-core` if Gatekeeper flags the downloaded binary)*.
 
