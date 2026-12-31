@@ -42,7 +42,6 @@ _EXCHANGE_SET = frozenset(ALLOWED_CHART_EXCHANGES)
 _TIMEFRAME_SET = frozenset(ALLOWED_CHART_TIMEFRAMES)
 _DEFAULT_CACHE_TTL_SECONDS = 10.0
 _DEFAULT_SYMBOLS_TTL_SECONDS = 300.0
-_PUBLIC_FETCH_TIMEOUT_MS = 20_000
 
 
 def _utc_now() -> datetime:
@@ -216,10 +215,7 @@ async def _default_public_ohlcv_fetcher(
     """Fetch public OHLCV candles via CCXT with zero API keys."""
     client: CCXTFuturesClientProtocol | None = None
     try:
-        client = create_ccxt_futures_client(
-            exchange_id,
-            timeout_ms=_PUBLIC_FETCH_TIMEOUT_MS,
-        )
+        client = create_ccxt_futures_client(exchange_id)
         return await client.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
     finally:
         if client is not None:
@@ -236,10 +232,7 @@ async def _default_public_symbols_fetcher(exchange_id: str) -> tuple[str, ...]:
     """Fetch all active linear USDT perpetual symbols from a venue without API keys."""
     client: CCXTFuturesClientProtocol | None = None
     try:
-        client = create_ccxt_futures_client(
-            exchange_id,
-            timeout_ms=_PUBLIC_FETCH_TIMEOUT_MS,
-        )
+        client = create_ccxt_futures_client(exchange_id)
         raw_markets = await client.load_markets()
         if not isinstance(raw_markets, Mapping):
             return ()
