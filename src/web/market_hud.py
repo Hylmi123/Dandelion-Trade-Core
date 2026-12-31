@@ -1,7 +1,7 @@
 import json
 import logging
 import math
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from html import escape
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 ClockFn = Callable[[], datetime]
 PublicOhlcvFetcherFn = Callable[[str, str, str, int], Awaitable[Sequence[Sequence[object]]]]
+PublicSymbolsFetcherFn = Callable[[str], Awaitable[Sequence[str]]]
 
 ALLOWED_CHART_EXCHANGES: tuple[str, ...] = (
     "binanceusdm",
@@ -40,6 +41,7 @@ ALLOWED_CHART_SYMBOLS: tuple[str, ...] = (
 _EXCHANGE_SET = frozenset(ALLOWED_CHART_EXCHANGES)
 _TIMEFRAME_SET = frozenset(ALLOWED_CHART_TIMEFRAMES)
 _DEFAULT_CACHE_TTL_SECONDS = 10.0
+_DEFAULT_SYMBOLS_TTL_SECONDS = 300.0
 
 
 def _utc_now() -> datetime:
@@ -98,6 +100,17 @@ class MarketCandlesResponse(BaseModel):
     error: str | None = None
 
 
+class MarketSymbolsResponse(BaseModel):
+    """Public cached linear swap symbols returned by GET /api/market/symbols."""
+
+    model_config = ConfigDict(frozen=True)
+
+    exchange_id: str
+    cached: bool
+    symbols: tuple[str, ...]
+    error: str | None = None
+
+
 class ChartOverlayLevels(BaseModel):
     """Optional price overlay lines drawn over the candlestick canvas."""
 
@@ -126,6 +139,42 @@ class ResponsibleHudSnapshot(BaseModel):
     next_event_utc: datetime | None = None
     seconds_to_next_event: int | None = None
     macro_window_active: bool = False
+
+
+def normalize_chart_symbol(raw_symbol: str) -> str:
+    """Normalize flexible token input (e.g. 'pepe', 'SUIUSDT') to 'BASE/USDT:USDT'."""
+    cleaned = raw_symbol.strip().upper().replace("_", "/").replace("-", "/")
+    if not cleaned:
+        raise ValueError("Symbol cannot be empty.")
+
+    if ":" in cleaned:
+        pair_part, settle_part = cleaned.split(":", maxsplit=1)
+        if settle_part != "USDT":
+            raise ValueError(
+                f"Only USDT-margined perpetual swaps are allowed, got '{raw_symbol}'."
+            )
+        if "/" in pair_part:
+            base_part, quote_part = pair_part.split("/", maxsplit=1)
+            if not base_part or quote_part != "USDT":
+                raise ValueError(
+                    f"Only USDT-margined perpetual swaps are allowed, got '{raw_symbol}'."
+                )
+            return f"{base_part}/USDT:USDT"
+        base = pair_part[:-4] if pair_part.endswith("USDT") and len(pair_part) > 4 else pair_part
+        if not base:
+            raise ValueError(f"Invalid symbol '{raw_symbol}'.")
+        return f"{base}/USDT:USDT"
+
+    if "/" in cleaned:
+        base_part, quote_part = cleaned.split("/", maxsplit=1)
+        if not base_part or quote_part != "USDT":
+            raise ValueError(
+                f"Only USDT-margined perpetual swaps are allowed, got '{raw_symbol}'."
+            )
+        return f"{base_part}/USDT:USDT"
+
+    base = cleaned[:-4] if cleaned.endswith("USDT") and len(cleaned) > 4 else cleaned
+    return f"{base}/USDT:USDT"
 
 
 def validate_chart_query(
@@ -179,6 +228,38 @@ async def _default_public_ohlcv_fetcher(
                 )
 
 
+async def _default_public_symbols_fetcher(exchange_id: str) -> tuple[str, ...]:
+    """Fetch all active linear USDT perpetual symbols from a venue without API keys."""
+    client: CCXTFuturesClientProtocol | None = None
+    try:
+        client = create_ccxt_futures_client(exchange_id)
+        raw_markets = await client.load_markets()
+        if not isinstance(raw_markets, Mapping):
+            return ()
+        symbols: list[str] = []
+        for sym, info in raw_markets.items():
+            if not isinstance(info, Mapping):
+                continue
+            if not info.get("linear") or not info.get("swap"):
+                continue
+            if info.get("active") is False:
+                continue
+            settle = str(info.get("settle") or "").upper()
+            if settle != "USDT":
+                continue
+            symbols.append(str(sym).upper())
+        return tuple(sorted(set(symbols)))
+    finally:
+        if client is not None:
+            try:
+                await client.close()
+            except Exception as close_exc:
+                logger.warning(
+                    "Failed closing public CCXT symbols client: %s",
+                    type(close_exc).__name__,
+                )
+
+
 def _parse_ohlcv_rows(raw_rows: Sequence[Sequence[object]]) -> tuple[MarketCandlePoint, ...]:
     by_ts: dict[int, MarketCandlePoint] = {}
     for row in raw_rows:
@@ -216,21 +297,79 @@ def _parse_ohlcv_rows(raw_rows: Sequence[Sequence[object]]) -> tuple[MarketCandl
 
 
 class PublicMarketDataCache:
-    """In-memory TTL cache (default 10s) serving public CCXT candles without API keys."""
+    """In-memory TTL cache serving public CCXT candles and symbols without API keys."""
 
     def __init__(
         self,
         *,
         ttl_seconds: float = _DEFAULT_CACHE_TTL_SECONDS,
+        symbols_ttl_seconds: float = _DEFAULT_SYMBOLS_TTL_SECONDS,
         fetcher: PublicOhlcvFetcherFn | None = None,
+        symbols_fetcher: PublicSymbolsFetcherFn | None = None,
         clock: ClockFn | None = None,
     ) -> None:
         if ttl_seconds <= 0.0:
             raise ValueError("ttl_seconds must be > 0.")
+        if symbols_ttl_seconds <= 0.0:
+            raise ValueError("symbols_ttl_seconds must be > 0.")
         self._ttl_seconds = ttl_seconds
+        self._symbols_ttl_seconds = symbols_ttl_seconds
         self._fetcher: PublicOhlcvFetcherFn = fetcher or _default_public_ohlcv_fetcher
+        self._symbols_fetcher: PublicSymbolsFetcherFn = (
+            symbols_fetcher or _default_public_symbols_fetcher
+        )
         self._clock: ClockFn = clock or _utc_now
         self._cache: dict[tuple[str, str, str, int], tuple[datetime, MarketCandlesResponse]] = {}
+        self._symbols_cache: dict[str, tuple[datetime, MarketSymbolsResponse]] = {}
+
+    def _resolve_cached_symbol_alias(self, exchange_id: str, norm_symbol: str) -> str:
+        cached = self._symbols_cache.get(exchange_id)
+        if cached is None:
+            return norm_symbol
+        syms = cached[1].symbols
+        if not syms or norm_symbol in syms:
+            return norm_symbol
+        base = norm_symbol.split("/", maxsplit=1)[0]
+        for mult in ("1000", "10000", "1M"):
+            candidate = f"{mult}{base}/USDT:USDT"
+            if candidate in syms:
+                return candidate
+        return norm_symbol
+
+    async def get_symbols(self, *, exchange_id: str = "binanceusdm") -> MarketSymbolsResponse:
+        norm_exch = exchange_id.strip().lower()
+        if norm_exch not in _EXCHANGE_SET:
+            allowed = ", ".join(ALLOWED_CHART_EXCHANGES)
+            raise ValueError(f"Unsupported exchange_id '{exchange_id}'. Allowed: {allowed}.")
+
+        now_utc = _ensure_utc(self._clock())
+        cached_entry = self._symbols_cache.get(norm_exch)
+        if cached_entry is not None:
+            cached_at, payload = cached_entry
+            if (now_utc - cached_at).total_seconds() < self._symbols_ttl_seconds:
+                return payload.model_copy(update={"cached": True})
+
+        try:
+            raw_syms = await self._symbols_fetcher(norm_exch)
+            clean_syms = tuple(sorted({s.strip().upper() for s in raw_syms if s.strip()}))
+            resp = MarketSymbolsResponse(
+                exchange_id=norm_exch,
+                cached=False,
+                symbols=clean_syms or ALLOWED_CHART_SYMBOLS,
+            )
+            self._symbols_cache[norm_exch] = (now_utc, resp)
+            return resp
+        except Exception as exc:
+            exc_name = type(exc).__name__
+            logger.warning("Public symbols fetch failed [exch=%s]: %s", norm_exch, exc_name)
+            if cached_entry is not None:
+                return cached_entry[1].model_copy(update={"cached": True, "error": exc_name})
+            return MarketSymbolsResponse(
+                exchange_id=norm_exch,
+                cached=False,
+                symbols=ALLOWED_CHART_SYMBOLS,
+                error=f"Gagal memuat daftar token ({exc_name}).",
+            )
 
     async def get_candles(
         self,
@@ -246,7 +385,8 @@ class PublicMarketDataCache:
             timeframe=timeframe,
             limit=limit,
         )
-        key = (norm_exch, norm_sym, norm_tf, clamped_limit)
+        resolved_sym = self._resolve_cached_symbol_alias(norm_exch, norm_sym)
+        key = (norm_exch, resolved_sym, norm_tf, clamped_limit)
         now_utc = _ensure_utc(self._clock())
 
         cached_entry = self._cache.get(key)
@@ -256,10 +396,10 @@ class PublicMarketDataCache:
                 return payload.model_copy(update={"cached": True})
 
         try:
-            raw_rows = await self._fetcher(norm_exch, norm_sym, norm_tf, clamped_limit)
+            raw_rows = await self._fetcher(norm_exch, resolved_sym, norm_tf, clamped_limit)
             parsed = _parse_ohlcv_rows(raw_rows)
             resp = MarketCandlesResponse(
-                symbol=norm_sym,
+                symbol=resolved_sym,
                 exchange_id=norm_exch,
                 timeframe=norm_tf,
                 cached=False,
@@ -270,26 +410,34 @@ class PublicMarketDataCache:
             self._cache[key] = (now_utc, resp)
             return resp
         except Exception as exc:
+            exc_name = type(exc).__name__
             logger.warning(
                 "Public candle fetch failed [exch=%s, sym=%s, tf=%s]: %s",
                 norm_exch,
-                norm_sym,
+                resolved_sym,
                 norm_tf,
-                type(exc).__name__,
+                exc_name,
             )
             if cached_entry is not None:
                 return cached_entry[1].model_copy(
-                    update={"cached": True, "source": "stale_cache", "error": type(exc).__name__}
+                    update={"cached": True, "source": "stale_cache", "error": exc_name}
                 )
+            if exc_name in ("ExchangeNotAvailable", "RequestTimeout", "NetworkError"):
+                err_msg = (
+                    f"Koneksi ke {norm_exch} gagal/diblokir ({exc_name}). "
+                    "Ganti bursa di dropdown (mis. okx/bybit/krakenfutures) atau gunakan DoH/VPN."
+                )
+            else:
+                err_msg = f"Gagal memuat candle publik ({exc_name})."
             return MarketCandlesResponse(
-                symbol=norm_sym,
+                symbol=resolved_sym,
                 exchange_id=norm_exch,
                 timeframe=norm_tf,
                 cached=False,
                 source="unavailable",
                 updated_at_utc=now_utc.isoformat(),
                 candles=(),
-                error=f"Gagal memuat candle publik ({type(exc).__name__}).",
+                error=err_msg,
             )
 
 
@@ -475,9 +623,10 @@ def render_market_chart_and_hud_html(
     """Render live Canvas candlestick chart card + 3-card Responsible Trader HUD."""
     is_id = lang == "id"
     sym_opts = "".join(
-        f"<option value='{escape(s)}'{' selected' if s == symbol else ''}>{escape(s)}</option>"
+        f"<option value='{escape(s)}'></option>"
         for s in ALLOWED_CHART_SYMBOLS
     )
+    sym_ph = "Token (mis. BTC, PEPE, SUI)" if is_id else "Token (e.g. BTC, PEPE, SUI)"
     ex_opts = "".join(
         f"<option value='{escape(e)}'{' selected' if e == exchange_id else ''}>"
         f"{escape(e)}</option>"
@@ -564,7 +713,10 @@ def render_market_chart_and_hud_html(
         f"<div class='chart-head'><h3 style='margin:0'>{chart_title}</h3>"
         "<span id='dtc-chart-status' class='badge info'>Loading...</span></div>"
         "<div class='chart-toolbar'>"
-        f"<select id='dtc-chart-symbol' aria-label='Symbol'>{sym_opts}</select>"
+        f"<input id='dtc-chart-symbol' list='dtc-chart-symbols-list' "
+        f"value='{escape(symbol)}' placeholder='{escape(sym_ph)}' "
+        "aria-label='Symbol' autocomplete='off'>"
+        f"<datalist id='dtc-chart-symbols-list'>{sym_opts}</datalist>"
         f"<select id='dtc-chart-exchange' aria-label='Exchange'>{ex_opts}</select>"
         f"<div class='tf-group'>{tf_btns}</div>"
         f"<button type='button' id='dtc-chart-refresh' class='btn-sm btn-ghost'>"

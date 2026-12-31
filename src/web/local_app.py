@@ -40,6 +40,7 @@ from src.web.market_hud import (
     ChartOverlayLevels,
     PublicMarketDataCache,
     compute_hud_snapshot,
+    normalize_chart_symbol,
     render_market_chart_and_hud_html,
 )
 from src.web.risk_presets import (
@@ -71,6 +72,7 @@ LiveKeyVerifierFn = Callable[[str, str, str, str | None], Awaitable[tuple[bool, 
 
 _SESSION_COOKIE_NAME = "dtc_local_session"
 _LANG_COOKIE_NAME = "dtc_lang"
+_ALLOWED_ENV_MODES = frozenset(("mainnet", "demo", "sandbox"))
 
 
 def _utc_now() -> datetime:
@@ -129,24 +131,56 @@ async def _default_live_key_verifier(
     api_key: str,
     api_secret: str,
     passphrase: str | None,
+    *,
+    env_mode: str = "mainnet",
 ) -> tuple[bool, str]:
-    """Verify API credentials against real exchange without placing orders."""
+    """Verify API credentials against real exchange (mainnet/demo/sandbox) without orders."""
     client: CCXTFuturesClientProtocol | None = None
     try:
+        clean_key = api_key.strip()
+        clean_secret = api_secret.strip()
+        clean_pass = passphrase.strip() if passphrase is not None else None
+        is_demo = env_mode == "demo"
+        is_sandbox = env_mode == "sandbox"
         client = create_ccxt_futures_client(
             exchange_id,
-            api_key=api_key,
-            secret=api_secret,
-            password=passphrase,
+            api_key=clean_key,
+            secret=clean_secret,
+            password=clean_pass,
+            demo_trading=is_demo,
+            sandbox=is_sandbox,
+            timeout_ms=20_000,
         )
+        load_td = getattr(client, "load_time_difference", None)
+        if callable(load_td):
+            try:
+                await cast(Callable[[], Awaitable[object]], load_td)()
+            except Exception as td_exc:
+                logger.warning(
+                    "Time difference sync skipped [exch=%s]: %s",
+                    exchange_id,
+                    type(td_exc).__name__,
+                )
         fetch_bal = getattr(client, "fetch_balance", None)
         if not callable(fetch_bal):
             return True, "Verified (balance check skipped)"
         await cast(Callable[[], Awaitable[object]], fetch_bal)()
-        return True, "Kunci berhasil terverifikasi bursa"
+        return True, f"Kunci berhasil terverifikasi bursa ({env_mode})"
     except Exception as exc:
-        hint = diagnose_exchange_error(exchange_id, str(exc))
-        return False, f"{hint.title}: {hint.action_hint}"
+        cause_txt = str(exc.__cause__) if exc.__cause__ is not None else ""
+        full_err = f"{exc} | {cause_txt}" if cause_txt else str(exc)
+        logger.warning(
+            "Live key verification failed [exch=%s, env=%s, err=%s]: %s",
+            exchange_id,
+            env_mode,
+            type(exc).__name__,
+            full_err[:200],
+        )
+        hint = diagnose_exchange_error(exchange_id, full_err)
+        return (
+            False,
+            f"{hint.title}: {hint.action_hint} [{hint.error_code}/{type(exc).__name__}]",
+        )
     finally:
         if client is not None:
             try:
@@ -288,6 +322,16 @@ def create_local_web_app(
             return s.mode_shadow_label
         return s.mode_explore_label
 
+    @app.get("/api/market/symbols")
+    async def market_symbols_api(
+        exchange_id: str = Query(default="binanceusdm"),
+    ) -> JSONResponse:
+        try:
+            payload = await candles_cache.get_symbols(exchange_id=exchange_id)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse(payload.model_dump(mode="json"))
+
     @app.get("/api/market/candles")
     async def market_candles_api(
         symbol: str = Query(default="BTC/USDT:USDT"),
@@ -296,8 +340,9 @@ def create_local_web_app(
         limit: int = Query(default=80, ge=20, le=200),
     ) -> JSONResponse:
         try:
+            norm_sym = normalize_chart_symbol(symbol)
             payload = await candles_cache.get_candles(
-                symbol=symbol,
+                symbol=norm_sym,
                 exchange_id=exchange_id,
                 timeframe=timeframe,
                 limit=limit,
@@ -663,9 +708,10 @@ def create_local_web_app(
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         exch = form.get("exchange_id", "binanceusdm").strip().lower()
+        env_mode = form.get("env_mode", "mainnet").strip().lower()
         acc_id = form.get("account_id", "").strip()
-        api_key = form.get("api_key", "")
-        api_secret = form.get("api_secret", "")
+        api_key = form.get("api_key", "").strip()
+        api_secret = form.get("api_secret", "").strip()
         passphrase = form.get("passphrase", "").strip() or None
         scheme_raw = form.get("auth_scheme", "HMAC_SHA256")
         verify_live = form.get("verify_live") == "1"
@@ -689,6 +735,9 @@ def create_local_web_app(
                 status_code=code,
             )
 
+        if env_mode not in _ALLOWED_ENV_MODES:
+            return _err_resp(f"Invalid env_mode '{env_mode}'.", 400)
+
         try:
             profile = get_venue_capability(exch)
             scheme = AuthScheme(scheme_raw)
@@ -703,7 +752,16 @@ def create_local_web_app(
             return _err_resp(fmt.detail, 400)
 
         if verify_live:
-            ok_live, err_detail = await verifier(exch, api_key, api_secret, passphrase)
+            if verifier is _default_live_key_verifier:
+                ok_live, err_detail = await _default_live_key_verifier(
+                    exch,
+                    api_key,
+                    api_secret,
+                    passphrase,
+                    env_mode=env_mode,
+                )
+            else:
+                ok_live, err_detail = await verifier(exch, api_key, api_secret, passphrase)
             if not ok_live:
                 return _err_resp(f"Verifikasi bursa gagal: {err_detail}", 403)
 
@@ -730,14 +788,21 @@ def create_local_web_app(
             )
             if isinstance(storage, SQLiteAuditStorage):
                 storage.save_encrypted_credential(rec)
+                storage.save_state_json(
+                    f"account_env:{exch}:{acc_id}",
+                    {"env_mode": env_mode},
+                )
             state.mode = WebMode.SHADOW
         except (VaultError, ValueError) as exc:
             return _err_resp(str(exc), 403)
 
+        env_tag = f"/{env_mode.upper()}" if env_mode != "mainnet" else ""
         ok_msg = (
-            f"Berhasil disimpan terenkripsi! Fingerprint: {rec.api_key_fingerprint} (Mode SHADOW)."
+            f"Berhasil disimpan terenkripsi! Fingerprint: {rec.api_key_fingerprint} "
+            f"(Mode SHADOW{env_tag})."
             if active_lang == "id"
-            else f"Encrypted & saved! Fingerprint: {rec.api_key_fingerprint} (SHADOW mode)."
+            else f"Encrypted & saved! Fingerprint: {rec.api_key_fingerprint} "
+            f"(SHADOW{env_tag} mode)."
         )
         if _wants_json(request):
             return JSONResponse(
