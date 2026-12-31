@@ -66,7 +66,7 @@ align-items:center;justify-content:center;padding:16px}
 width:100%;padding:20px}
 .chart-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .chart-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
-.chart-toolbar select{width:auto;min-width:140px;margin:0;padding:6px 10px}
+.chart-toolbar input,.chart-toolbar select{width:auto;min-width:165px;margin:0;padding:6px 10px}
 .tf-group{display:flex;gap:6px;flex-wrap:wrap}
 .chart-wrap{width:100%;background:#0b1220;border:1px solid #26354d;border-radius:10px;padding:8px}
 #dtc-candle-canvas{display:block;width:100%;height:auto;max-height:320px}
@@ -308,27 +308,34 @@ UI_JS = """
   if(canvas&&canvas.getContext){
     const ctx=canvas.getContext('2d');
     const symSel=document.getElementById('dtc-chart-symbol');
+    const symList=document.getElementById('dtc-chart-symbols-list');
     const exSel=document.getElementById('dtc-chart-exchange');
     const statusEl=document.getElementById('dtc-chart-status');
     const refreshBtn=document.getElementById('dtc-chart-refresh');
     const overlayEl=document.getElementById('dtc-chart-overlay');
     const overlay=overlayEl?JSON.parse(overlayEl.textContent||'{}'):{};
     let activeTf=canvas.dataset.defaultTf||'15m';
+    function fmtPrice(pv){
+      if(pv>=100)return pv.toFixed(1);
+      if(pv>=1)return pv.toFixed(3);
+      if(pv>=0.01)return pv.toFixed(5);
+      return pv.toFixed(8);
+    }
     function drawEmpty(msg){
       ctx.fillStyle='#0b1220';
       ctx.fillRect(0,0,canvas.width,canvas.height);
       ctx.fillStyle='#94a3b8';
-      ctx.font='14px system-ui,sans-serif';
+      ctx.font='13px system-ui,sans-serif';
       ctx.textAlign='center';
-      ctx.fillText(msg,canvas.width/2,canvas.height/2);
+      ctx.fillText((msg||'No candle data available').slice(0,95),canvas.width/2,canvas.height/2);
     }
-    function drawCandles(candles){
+    function drawCandles(candles,errMsg){
       const w=canvas.width;const h=canvas.height;
-      const padL=12;const padR=86;const padT=18;const padB=24;
+      const padL=12;const padR=88;const padT=18;const padB=24;
       const plotW=w-padL-padR;const plotH=h-padT-padB;
       ctx.fillStyle='#0b1220';
       ctx.fillRect(0,0,w,h);
-      if(!candles||!candles.length){drawEmpty('No candle data available');return;}
+      if(!candles||!candles.length){drawEmpty(errMsg||'No candle data available');return;}
       let minP=Infinity;let maxP=-Infinity;
       candles.forEach((c)=>{
         if(c.low<minP)minP=c.low;
@@ -349,7 +356,7 @@ UI_JS = """
           }
         }
       });
-      const span=Math.max(maxP-minP,maxP*0.001,1e-6);
+      const span=Math.max(maxP-minP,maxP*0.001,1e-12);
       const lo=minP-span*0.08;const hi=maxP+span*0.08;
       const yOf=(p)=>padT+plotH-((p-lo)/(hi-lo))*plotH;
       ctx.strokeStyle='#1e293b';ctx.lineWidth=1;
@@ -358,7 +365,7 @@ UI_JS = """
         const pv=lo+((hi-lo)*i)/4;
         const y=yOf(pv);
         ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
-        ctx.fillText(pv.toFixed(pv>=100?1:4),w-padR+6,y+4);
+        ctx.fillText(fmtPrice(pv),w-padR+6,y+4);
       }
       const step=plotW/candles.length;
       const bodyW=Math.max(2,step*0.64);
@@ -394,19 +401,39 @@ UI_JS = """
       ctx.fillText(firstTs+'Z',padL+24,h-6);
       ctx.fillText(lastTs+'Z',w-padR-24,h-6);
     }
+    async function loadSymbols(){
+      if(!symList||!exSel)return;
+      const qs=new URLSearchParams({exchange_id:exSel.value||'binanceusdm'});
+      try{
+        const res=await fetch('/api/market/symbols?'+qs.toString(),{credentials:'same-origin'});
+        if(!res.ok)return;
+        const data=await res.json();
+        const syms=Array.isArray(data.symbols)?data.symbols:[];
+        if(!syms.length)return;
+        symList.innerHTML='';
+        syms.forEach((s)=>{
+          const opt=document.createElement('option');
+          opt.value=String(s);
+          symList.appendChild(opt);
+        });
+      }catch(_err){}
+    }
     async function loadCandles(){
-      const sym=symSel?symSel.value:'BTC/USDT:USDT';
+      const rawSym=(symSel?symSel.value:'BTC/USDT:USDT').trim()||'BTC/USDT:USDT';
       const exch=exSel?exSel.value:'binanceusdm';
-      const qs=new URLSearchParams({symbol:sym,exchange_id:exch,timeframe:activeTf,limit:'80'});
+      const qs=new URLSearchParams({symbol:rawSym,exchange_id:exch,timeframe:activeTf,limit:'80'});
       try{
         const res=await fetch('/api/market/candles?'+qs.toString(),{credentials:'same-origin'});
         if(!res.ok){
+          let msg='Unable to load candles';
+          try{const errData=await res.json();if(errData.error)msg=errData.error;}catch(_e){}
           if(statusEl){statusEl.className='badge danger';statusEl.textContent='HTTP '+res.status;}
-          drawEmpty('Unable to load candles');
+          drawEmpty(msg);
           return;
         }
         const data=await res.json();
-        drawCandles(data.candles||[]);
+        if(symSel&&data.symbol&&document.activeElement!==symSel){symSel.value=data.symbol;}
+        drawCandles(data.candles||[],data.error);
         if(statusEl){
           const ok=(data.candles||[]).length>0;
           statusEl.className='badge '+(ok?(data.cached?'warn':'ok'):'danger');
@@ -427,9 +454,17 @@ UI_JS = """
         loadCandles();
       });
     });
-    if(symSel)symSel.addEventListener('change',loadCandles);
-    if(exSel)exSel.addEventListener('change',loadCandles);
+    if(symSel){
+      symSel.addEventListener('change',loadCandles);
+      symSel.addEventListener('keydown',(ev)=>{
+        if(ev.key==='Enter'){ev.preventDefault();loadCandles();}
+      });
+    }
+    if(exSel){
+      exSel.addEventListener('change',()=>{loadSymbols();loadCandles();});
+    }
     if(refreshBtn)refreshBtn.addEventListener('click',loadCandles);
+    loadSymbols();
     loadCandles();
     setInterval(loadCandles,10000);
   }

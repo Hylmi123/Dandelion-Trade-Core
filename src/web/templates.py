@@ -357,6 +357,20 @@ def render_onboarding_page(
     title = "Hubungkan Bursa (3 Langkah Aman)" if is_id else "Connect Exchange (3 Safe Steps)"
     ip_lbl = "IPv4 Publik Laptop Saat Ini:" if is_id else "Current Laptop Public IPv4:"
     lbl_ex = "1. Pilih Bursa" if is_id else "1. Select Exchange"
+    lbl_env = "Mode Lingkungan API" if is_id else "API Environment Mode"
+    env_opts = (
+        "<option value='mainnet' selected>"
+        f"{'Mainnet (Akun Real)' if is_id else 'Mainnet (Real Account)'}</option>"
+        "<option value='demo'>"
+        f"{'Demo Trading (Bybit Demo / Binance Demo)' if is_id else 'Demo Trading'}</option>"
+        "<option value='sandbox'>"
+        f"{'Testnet / Sandbox (OKX Demo / Testnet)' if is_id else 'Testnet / Sandbox'}</option>"
+    )
+    env_hint = (
+        "Pilih Demo Trading bila kunci dibuat dari menu Demo Trading (mis. Bybit Demo)."
+        if is_id
+        else "Select Demo Trading if the key was generated inside Demo Trading (e.g. Bybit Demo)."
+    )
     lbl_acc = "2. Nama Akun Lokal (unik per bursa)" if is_id else "2. Local Account Name"
     lbl_auth = "3. Skema Kunci" if is_id else "3. Key Auth Type"
     lbl_sec = "API Secret / Private Key"
@@ -383,6 +397,9 @@ def render_onboarding_page(
         f"<input type='hidden' name='csrf_token' value='{escape(csrf_token)}'>"
         f"<label>{lbl_ex}</label>"
         f"<select id='onboarding-exchange-select' name='exchange_id'>{options}</select>"
+        f"<label>{lbl_env}</label>"
+        f"<select id='onboarding-env-select' name='env_mode'>{env_opts}</select>"
+        f"<p class='hint'>{env_hint}</p>"
         f"<label>{lbl_acc}</label>"
         "<input type='text' name='account_id' value='laptop_main' required>"
         f"<label>{lbl_auth}</label>"
