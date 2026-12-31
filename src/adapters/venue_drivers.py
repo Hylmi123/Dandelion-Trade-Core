@@ -362,8 +362,11 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
             ),
             retryable=False,
         )
-    if "-2015" in msg or (
-        "ip" in msg and ("whitelist" in msg or "invalid" in msg or "restrict" in msg)
+    if (
+        "-2015" in msg
+        or "10005" in msg
+        or "permission denied" in msg
+        or ("ip" in msg and ("whitelist" in msg or "invalid" in msg or "restrict" in msg))
     ):
         return UserFriendlyErrorHint(
             error_code="IP_OR_PERMISSION_DENIED",
@@ -374,7 +377,13 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
             ),
             retryable=False,
         )
-    if "-1021" in msg or "timestamp" in msg or "recvwindow" in msg:
+    if (
+        "-1021" in msg
+        or "10002" in msg
+        or "timestamp" in msg
+        or "recvwindow" in msg
+        or "recv_window" in msg
+    ):
         return UserFriendlyErrorHint(
             error_code="CLOCK_SKEW",
             title="Jam laptop tidak sinkron dengan server bursa",
@@ -383,6 +392,16 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
                 "atau jalankan ulang Clock Offset Sync."
             ),
             retryable=True,
+        )
+    if "-1022" in msg or "10004" in msg or "signature" in msg or "error sign" in msg:
+        return UserFriendlyErrorHint(
+            error_code="SIGNATURE_MISMATCH",
+            title="Signature API tidak valid",
+            action_hint=(
+                f"Pastikan API Secret dan skema kunci di {venue} disalin utuh tanpa spasi/baris "
+                "ekstra, serta passphrase sesuai (jika wajib)."
+            ),
+            retryable=False,
         )
     if "reduceonly" in msg or "position side" in msg or "hedge" in msg:
         return UserFriendlyErrorHint(
@@ -415,7 +434,13 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
             action_hint="Periksa saldo dompet Futures Anda atau kecilkan max risk / equity sesi.",
             retryable=False,
         )
-    if "expired" in msg or ("api key" in msg and "invalid" in msg):
+    if (
+        "expired" in msg
+        or "10003" in msg
+        or "50113" in msg
+        or ("api key" in msg and "invalid" in msg)
+        or ("api-key" in msg and "invalid" in msg)
+    ):
         return UserFriendlyErrorHint(
             error_code="API_KEY_INVALID_OR_EXPIRED",
             title="API key tidak valid atau sudah kedaluwarsa",
@@ -424,6 +449,23 @@ def diagnose_exchange_error(exchange_id: str, error_message: str) -> UserFriendl
                 "inaktif; Bybit setelah 90 hari)."
             ),
             retryable=False,
+        )
+    if (
+        "timeout" in msg
+        or "timed out" in msg
+        or "cannot connect" in msg
+        or "ssl" in msg
+        or "dns" in msg
+        or "name resolution" in msg
+    ):
+        return UserFriendlyErrorHint(
+            error_code="NETWORK_OR_ISP_BLOCKED",
+            title=f"Koneksi ke server {venue} terputus atau diblokir",
+            action_hint=(
+                "Periksa internet atau kemungkinan pemblokiran DNS/ISP lokal terhadap domain "
+                "bursa (pertimbangkan DoH/VPN atau jaringan lain)."
+            ),
+            retryable=True,
         )
     return UserFriendlyErrorHint(
         error_code="EXCHANGE_ERROR",

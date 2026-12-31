@@ -38,6 +38,7 @@ from src.adapters.futures_parsers import (
     utc_now,
     validate_symbol_format,
 )
+from src.adapters.venue_drivers import UnknownVenueDriverError, build_ccxt_client_options
 from src.models.schemas import Candle, OrderbookLevel, OrderbookSnapshot
 
 __all__ = [
@@ -432,10 +433,17 @@ def create_ccxt_futures_client(
     if exchange_cls is None:
         raise MarketIsolationError(f"Unsupported ccxt exchange_id: '{exchange_id}'.")
 
+    try:
+        options = build_ccxt_client_options(exchange_id)
+    except UnknownVenueDriverError:
+        options = {"defaultType": "swap"}
+    options["adjustForTimeDifference"] = True
+    options["recvWindow"] = 10_000
+
     params: dict[str, object] = {
         "enableRateLimit": True,
         "timeout": timeout_ms,
-        "options": {"defaultType": "swap"},
+        "options": options,
     }
     if api_key is not None:
         params["apiKey"] = api_key
