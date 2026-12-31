@@ -113,6 +113,7 @@ known-first-party = ["src"]
 "src/runtime/binance_runner.py" = ["BLE001"]
 "src/security/vault.py" = ["BLE001"]
 "src/web/local_app.py" = ["BLE001"]
+"src/web/market_hud.py" = ["BLE001"]
 
 [tool.coverage.run]
 branch = true

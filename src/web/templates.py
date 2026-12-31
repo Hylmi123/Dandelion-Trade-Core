@@ -105,6 +105,7 @@ def render_dashboard_page(
     selected_risk_summary: str,
     open_positions: tuple[tuple[str, str, str, str, str], ...] = (),
     recent_trades: tuple[ExecutionTelemetry, ...] = (),
+    hud_html: str = "",
     flash_msg: str = "",
     flash_ok: bool = True,
 ) -> str:
@@ -265,7 +266,7 @@ def render_dashboard_page(
         f"<button type='submit' class='btn-warn'>{escape(pause_label)}</button></form>"
         "<button type='button' id='btn-open-kill-modal' class='btn-danger'>"
         f"{escape(strings.kill_switch_button)}</button>{reset_kill_html}</div></div>"
-        f"{stepper_html}"
+        f"{stepper_html}{hud_html}"
         f"<div class='card'><h3>{escape(strings.connected_accounts_title)} "
         f"{_tooltip(strings.connected_accounts_tip)}</h3>"
         "<div class='table-scroll'><table><thead><tr>"

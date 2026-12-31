@@ -24,6 +24,8 @@ from src.backtest.data_loader import load_backtest_bars_from_csv_text
 from src.backtest.walk_forward import WFOConfig
 from src.execution.circuit_breaker import CircuitBreaker
 from src.fees.fee_registry import ExecutionRole, VenueFeeRegistry, build_default_fee_registry
+from src.fundamentals.macro_sentiment import MacroEventCalendar
+from src.regime.mtf_regime import MarketRegime
 from src.security.key_formats import validate_exchange_api_secret_format
 from src.security.vault import (
     CredentialVault,
@@ -34,6 +36,12 @@ from src.storage.repositories import AuditStorageProtocol
 from src.storage.sqlite_store import SQLiteAuditStorage
 from src.version import APP_VERSION
 from src.web.backtest_views import compute_smart_venue_hint, render_backtest_page
+from src.web.market_hud import (
+    ChartOverlayLevels,
+    PublicMarketDataCache,
+    compute_hud_snapshot,
+    render_market_chart_and_hud_html,
+)
 from src.web.risk_presets import (
     SUPPORTED_UI_LANGS,
     RiskPreviewResult,
@@ -99,6 +107,17 @@ class LocalDashboardState(BaseModel):
     equity_usdt: Decimal = Decimal(100)
     risk_per_trade_pct: Decimal = Decimal("0.005")
     max_leverage: Decimal = Decimal(3)
+    chart_symbol: str = "BTC/USDT:USDT"
+    chart_exchange_id: str = "binanceusdm"
+    chart_timeframe: str = "15m"
+    fgi_value: int | None = None
+    active_regime: MarketRegime = MarketRegime.WARMUP
+    daily_drawdown_pct: Decimal = Decimal(0)
+    max_daily_drawdown_pct: Decimal = Decimal("5.0")
+    overlay_entry_price: Decimal | None = None
+    overlay_tp_price: Decimal | None = None
+    overlay_sl_price: Decimal | None = None
+    overlay_mark_price: Decimal | None = None
 
 
 def _default_public_ip() -> str:
@@ -162,6 +181,8 @@ def create_local_web_app(
     dashboard_state: LocalDashboardState | None = None,
     public_ip_provider: PublicIpProviderFn | None = None,
     live_key_verifier: LiveKeyVerifierFn | None = None,
+    market_cache: PublicMarketDataCache | None = None,
+    macro_calendar: MacroEventCalendar | None = None,
     clock: ClockFn | None = None,
 ) -> FastAPI:
     """Create a lightweight, zero-Node.js Local Web UI strictly locked to loopback hosts."""
@@ -172,6 +193,7 @@ def create_local_web_app(
     ip_provider = public_ip_provider or _default_public_ip
     verifier = live_key_verifier or _default_live_key_verifier
     time_source: ClockFn = clock or _utc_now
+    candles_cache = market_cache or PublicMarketDataCache(clock=time_source)
 
     app = FastAPI(
         title="dandelion-trade-core Local Web UI",
@@ -266,6 +288,24 @@ def create_local_web_app(
             return s.mode_shadow_label
         return s.mode_explore_label
 
+    @app.get("/api/market/candles")
+    async def market_candles_api(
+        symbol: str = Query(default="BTC/USDT:USDT"),
+        exchange_id: str = Query(default="binanceusdm"),
+        timeframe: str = Query(default="15m"),
+        limit: int = Query(default=80, ge=20, le=200),
+    ) -> JSONResponse:
+        try:
+            payload = await candles_cache.get_candles(
+                symbol=symbol,
+                exchange_id=exchange_id,
+                timeframe=timeframe,
+                limit=limit,
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse(payload.model_dump(mode="json"))
+
     @app.post("/session/unlock", response_class=HTMLResponse)
     async def unlock_session(request: Request) -> Response:
         lang, _ = _resolve_lang(request, request.query_params.get("lang"))
@@ -304,6 +344,28 @@ def create_local_web_app(
         summary = preview.human_summary_id if strings.lang == "id" else preview.human_summary_en
         pos_tuple = tuple(state.open_positions)
         pos_count = max(state.open_positions_count, len(pos_tuple))
+        hud_snap = compute_hud_snapshot(
+            now_utc=time_source(),
+            fgi_value=state.fgi_value,
+            regime=state.active_regime,
+            daily_drawdown_pct=state.daily_drawdown_pct,
+            max_daily_drawdown_pct=state.max_daily_drawdown_pct,
+            macro_calendar=macro_calendar,
+        )
+        overlays = ChartOverlayLevels(
+            entry_price=state.overlay_entry_price,
+            tp_price=state.overlay_tp_price,
+            sl_price=state.overlay_sl_price,
+            mark_price=state.overlay_mark_price,
+        )
+        hud_html = render_market_chart_and_hud_html(
+            lang=strings.lang,
+            symbol=state.chart_symbol,
+            exchange_id=state.chart_exchange_id,
+            timeframe=state.chart_timeframe,
+            overlays=overlays,
+            hud=hud_snap,
+        )
         html = render_dashboard_page(
             strings=strings,
             csrf_token=guard.csrf_token,
@@ -319,6 +381,7 @@ def create_local_web_app(
             selected_risk_summary=summary,
             open_positions=pos_tuple,
             recent_trades=storage.list_execution_telemetry(limit=10),
+            hud_html=hud_html,
         )
         resp = HTMLResponse(html)
         if guard.verify_session_token(request.query_params.get("token")):
