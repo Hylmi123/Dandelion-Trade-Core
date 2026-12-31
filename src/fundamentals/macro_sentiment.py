@@ -163,6 +163,55 @@ class MacroEventCalendar:
         )
 
 
+_DEFAULT_2027_FOMC_UTC: tuple[tuple[str, datetime], ...] = (
+    ("fomc-2027-01", datetime(2027, 1, 27, 19, 0, tzinfo=UTC)),
+    ("fomc-2027-03", datetime(2027, 3, 17, 18, 0, tzinfo=UTC)),
+    ("fomc-2027-04", datetime(2027, 4, 28, 18, 0, tzinfo=UTC)),
+    ("fomc-2027-06", datetime(2027, 6, 9, 18, 0, tzinfo=UTC)),
+    ("fomc-2027-07", datetime(2027, 7, 28, 18, 0, tzinfo=UTC)),
+    ("fomc-2027-09", datetime(2027, 9, 15, 18, 0, tzinfo=UTC)),
+    ("fomc-2027-11", datetime(2027, 11, 17, 19, 0, tzinfo=UTC)),
+)
+
+_DEFAULT_2027_CPI_UTC: tuple[tuple[str, datetime], ...] = (
+    ("cpi-2027-01", datetime(2027, 1, 13, 13, 30, tzinfo=UTC)),
+    ("cpi-2027-02", datetime(2027, 2, 11, 13, 30, tzinfo=UTC)),
+    ("cpi-2027-03", datetime(2027, 3, 10, 13, 30, tzinfo=UTC)),
+    ("cpi-2027-04", datetime(2027, 4, 13, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-05", datetime(2027, 5, 12, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-06", datetime(2027, 6, 10, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-07", datetime(2027, 7, 14, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-08", datetime(2027, 8, 11, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-09", datetime(2027, 9, 14, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-10", datetime(2027, 10, 14, 12, 30, tzinfo=UTC)),
+    ("cpi-2027-11", datetime(2027, 11, 10, 13, 30, tzinfo=UTC)),
+    ("cpi-2027-12", datetime(2027, 12, 10, 13, 30, tzinfo=UTC)),
+)
+
+
+def build_default_macro_calendar() -> MacroEventCalendar:
+    """Return built-in official 2027 Federal Reserve FOMC & BLS US CPI calendar."""
+    events: list[MacroEventSpec] = [
+        MacroEventSpec(
+            event_id=eid,
+            event_type=MacroEventType.FOMC,
+            scheduled_utc=dt,
+            impact_tier=EventImpactTier.HIGH,
+        )
+        for eid, dt in _DEFAULT_2027_FOMC_UTC
+    ]
+    events.extend(
+        MacroEventSpec(
+            event_id=eid,
+            event_type=MacroEventType.CPI,
+            scheduled_utc=dt,
+            impact_tier=EventImpactTier.HIGH,
+        )
+        for eid, dt in _DEFAULT_2027_CPI_UTC
+    )
+    return MacroEventCalendar(events)
+
+
 class GlobalMacroConfig(BaseModel):
     """Thresholds and TTL limits for slow global liquidity & cross-asset stress filters."""
 
