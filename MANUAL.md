@@ -1,155 +1,135 @@
-# Manual Penggunaan & Operasional — `dandelion-trade-core v1.3.0`
+# Dandelion Trade Core — Operator Manual & Wiki (`v2.0.0`)
 
-**`dandelion-trade-core`** adalah mesin *algorithmic trading* multi-akun yang **deterministik, berbasis aturan matematis (*rule-based*), dan non-diskresioner** khusus untuk **CEX Linear Perpetual Futures** (`USDT`-margined swap).
-
-Pada versi **`v1.3.0` (Model A — Laptop-First)**, seluruh alur mulai dari jelajah pasar tanpa API key, penghubungan 5 bursa, kalkulasi risiko **USDT/Rupiah**, hingga tombol darurat dapat dijalankan secara lokal dari **Local Web UI (`http://127.0.0.1:8765`)** tanpa Docker, tanpa Node.js, dan tanpa database eksternal.
+This manual details setup, security, risk configuration, and live operational procedures for running `dandelion-trade-core` in production or demo environments.
 
 ---
 
-## Daftar Isi
-1. [Aturan Inti & Pengaman Sistem](#1-aturan-inti--pengaman-sistem)
-2. [Instalasi & Verifikasi Lokal](#2-instalasi--verifikasi-lokal)
-3. [Menjalankan Local Web UI (Cara Paling Mudah)](#3-menjalankan-local-web-ui-cara-paling-mudah)
-4. [Panduan Halaman Web UI (Untuk Pengguna Umum)](#4-panduan-halaman-web-ui-untuk-pengguna-umum)
-5. [Aturan Khusus 5 Bursa Target (2026)](#5-aturan-khusus-5-bursa-target-2026)
-6. [Keamanan Kredensial & Penyimpanan Lokal (SQLite WAL)](#6-keamanan-kredensial--penyimpanan-lokal-sqlite-wal)
-7. [Validasi Strategi di Lab Backtest (Walk-Forward)](#7-validasi-strategi-di-lab-backtest-walk-forward)
-8. [SOP Kondisi Darurat & Tutup Laptop](#8-sop-kondisi-darurat--tutup-laptop)
-9. [Arsitektur Sistem & Control Plane API](#9-arsitektur-sistem--control-plane-api)
+## Chapter 1: Master Passphrase & Vault Management
 
----
+`dandelion-trade-core` enforces zero-plaintext credential storage. All API keys, secrets, and passphrases are envelope-encrypted using **AES-256-GCM** with keys derived via **Scrypt KDF (`pass-v1`)**.
 
-## 1. Aturan Inti & Pengaman Sistem
+### 1.1 Initial Master Passphrase Onboarding
+When launching the application for the first time via terminal or console launcher:
+```text
+[Vault] Buat Master Passphrase agar API Key tersimpan permanen lintas restart.
+        Syarat: minimal 8 karakter.
+        (Karakter sengaja tidak tampil di layar saat diketik demi keamanan.)
+Master Passphrase baru (min 8 karakter, kosongkan = mode sementara): ********
+Ulangi Master Passphrase: ********
+```
+- **Requirements**: Minimum **8 characters**. Keystrokes are masked for shoulder-surfing protection.
+- **Persistence**: Entering a valid passphrase writes KDF parameters (`salt`, `N=32768`, `r=8`, `p=1`) to `runtime_kv_state` in `~/.dandelion/dandelion.db`. Credentials saved thereafter are tagged `key_version="pass-v1"` and remain decryptable across system restarts.
+- **Ephemeral Fallback**: Pressing *Enter* with a blank passphrase triggers temporary `ephemeral-v1` in-memory keys. Credentials saved in ephemeral mode cannot be decrypted after restarting the process.
 
-| Aturan | Implementasi Teknis |
-|---|---|
-| **Zero Generative AI** | Tidak ada LLM atau AI generatif di dalam pemindaian pasar, penilaian sinyal, manajemen risiko, maupun eksekusi order. |
-| **Strict Market Isolation** | Hanya mendukung **CEX Linear Perpetual Futures** (`BASE/QUOTE:USDT`). Spot, options, inverse swap, dan DEX (*benchmark-only*) ditolak pada eksekusi live. |
-| **Guardrail Likuiditas 5%** | Total volume agregat seluruh akun dalam satu *signal wave* dibatasi maks. **5%** dari likuiditas orderbook pada pita spread **0,5%** (`min(bid, ask)`), dengan pemecahan batch, jitter **50–300 ms**, dan *mid-wave re-quote*. |
-| **Presisi `Decimal` Lossless** | Seluruh harga, kuantitas, fee, notional, funding, dan slippage dihitung dengan **`Decimal`**, disimpan sebagai **`TEXT`** di SQLite (bukan float) dan **`NUMERIC`** di PostgreSQL. |
-| **Keamanan Localhost Ketat** | Local Web UI hanya mengikat `127.0.0.1`, menolak header `Host` non-loopback (anti DNS-rebinding), memakai token sesi + cookie `HttpOnly; SameSite=Strict`, CSRF token per sesi, dan `html.escape()`. |
-| **Anti Duplikat Klik 2×** | `SingleInstanceLock` (`msvcrt` Windows / `fcntl` Linux & macOS) memblokir instance kedua agar tidak pernah mengirim order ganda. |
-
----
-
-## 2. Instalasi & Verifikasi Lokal
-
-### Prasyarat
-* **Python 3.11+** dan **`uv`** (untuk build reproducible dari `uv.lock`).
-
-### Instalasi & Tes Lengkap
+### 1.2 Automated / Headless Operations
+For headless servers or automated service scripts where interactive console input is unavailable, provide the passphrase via environment variable:
 ```bash
-git clone https://github.com/Hylmi123/Dandelion-Trade-Core.git
-cd Dandelion-Trade-Core
-
-uv sync --locked --extra dev
-uv run ruff check src tests
-uv run mypy src
-uv run pytest -v --cov=src --cov-report=term-missing --cov-fail-under=80
+export DANDELION_MASTER_PASSPHRASE="your-secure-passphrase-here"
+uv run python -m src.runtime.session_runner --exchange bybit --account laptop_main --mode demo
 ```
 
-## 3. Menjalankan Local Web UI (Cara Paling Mudah)
+---
 
-### Cara Termudah (Tanpa Mengetik Command)
-* **Windows:** Klik 2× **`Start-Dandelion.bat`** di folder proyek.
-* **macOS:** Klik 2× **`Start-Dandelion.command`**.
+## Chapter 2: Exchange Onboarding & Network Configuration
 
-### A. Mode Cepat (Jelajah / Uji Tanpa Simpan Kunci Permanen)
-```bash
-uv run python -m src.web.launcher
+Navigate to **Connect Exchange (`/onboarding`)** in the local dashboard (`http://127.0.0.1:8765/onboarding`).
+
+### 2.1 API Key Security Checklist
+Before generating API credentials on your exchange:
+1. **Account Mode**: Position Mode must be set to **One-Way Mode** (Hedge Mode is strictly rejected by the execution engine).
+2. **Permissions**: Enable **Read** and **Futures / Derivatives Trading** only.
+   - ⚠️ **NEVER enable Withdrawal or Transfer permissions.** Keys with withdrawal permissions are rejected by vault policy.
+3. **IP Whitelisting**: Bind the API key strictly to your public egress IPv4 address (displayed on the `/onboarding` page).
+4. **Environment Selection**:
+   - `Mainnet (Real Account)`: Real capital execution.
+   - `Demo Trading`: Dedicated demo endpoints (e.g., Bybit Demo Trading `api-demo.bybit.com`).
+   - `Testnet / Sandbox`: Venue developer testnets.
+
+### 2.2 Network & DNS Handling (ISP Filtering Mitigation)
+In certain jurisdictions (notably Indonesia), local Internet Service Providers intercept crypto API domains via DNS poisoning / transparent port 53 redirection to filtering landing pages. This triggers:
+```text
+SSLCertVerificationError: certificate verify failed: Hostname mismatch
 ```
-Browser default Anda akan otomatis terbuka ke:
-`http://127.0.0.1:8765/?token=<SESSION_TOKEN>&lang=id`
-
-### B. Mode dengan Master Passphrase (Direkomendasikan untuk Menyimpan API Key Terenkripsi)
-Setel passphrase lokal di sesi terminal sebelum menjalankan launcher (jangan simpan ke file Git!):
-* **Windows PowerShell:**
-  ```powershell
-  $env:DANDELION_MASTER_PASSPHRASE="passphrase-rahasia-minimal-8-karakter"
-  uv run python -m src.web.launcher
-  ```
-* **Linux / macOS:**
-  ```bash
-  DANDELION_MASTER_PASSPHRASE="passphrase-rahasia-minimal-8-karakter" uv run python -m src.web.launcher
-  ```
-
-### Opsi CLI Launcher (`src.web.launcher`)
-* `--data-dir <path>` : lokasi penyimpanan `dandelion.db` & `dandelion.lock` (default: `~/.dandelion`)
-* `--port <angka>` : port awal yang dicoba (default: `8765`, otomatis mencari port kosong jika terpakai)
-* `--lang id|en` : bahasa awal antarmuka (`id` atau `en`)
-* `--no-browser` : jalankan server tanpa membuka browser otomatis
+**Mandatory Workaround (Do NOT disable TLS verification):**
+1. **Primary Solution (Recommended)**: Install and enable **Cloudflare WARP (`1.1.1.1`)** in full tunnel mode.
+2. **Alternative Solution**: Enable **DNS-over-HTTPS (DoH)** in OS Network Settings:
+   - **Windows 11**: `Settings -> Network & internet -> Wi-Fi/Ethernet -> DNS assignment (Manual) -> IPv4: 1.1.1.1 -> DNS over HTTPS: On (automatic template)`. Run `ipconfig /flushdns`.
+   - **Important**: If WARP is active, copy the newly assigned Cloudflare egress IP from `/onboarding` to your exchange API key IP whitelist.
 
 ---
 
-## 4. Panduan Halaman Web UI (Untuk Pengguna Umum)
+## Chapter 3: Risk Calibration & Responsible Trader HUD
 
-1. **Beranda (`/`):**
-   * **Banner Tutup Laptop:**
-     * 🟢 **`AMAN UNTUK TUTUP LAPTOP`**: tidak ada order entry limit yang menggantung.
-     * 🔴 **`JANGAN TUTUP — ADA ORDER ENTRY AKTIF`**: tunggu atau jeda/batalkan dulu sebelum menutup laptop.
-   * **Badge Mode:** `JELAJAH (TANPA API KEY)`, `SIMULASI LIVE (SHADOW)`, atau `AKUN NYATA (LIVE)`.
-   * **Kontrol Cepat:** `Jeda Entry Baru` / `Lanjutkan Entry`, tombol **`Kill-Switch Darurat`** (butuh konfirmasi eksplisit `CONFIRM_KILL`), serta tombol ganti bahasa **`ID / EN`** di pojok kanan atas navigasi.
-   * **Daftar Akun Terhubung:** hanya menampilkan nama akun, bursa, dan **12-karakter `api_key_fingerprint`** — tidak pernah menampilkan API key atau secret plaintext.
+Access **Risk Calculator (`/risk`)** to adjust capital allocation policies.
 
-2. **Hubungkan Bursa (`/onboarding` — Wizard 3 Langkah):**
-   * Menampilkan **IPv4 Publik Laptop saat ini** untuk disalin ke IP Whitelist bursa.
-   * Menampilkan **Checklist Khusus Bursa** yang dipilih (`One-Way Mode`, `passphrase`, dll.).
-   * Memvalidasi format kunci (`HMAC_SHA256`, `ED25519` PEM, `RSA >= 2048` PEM, `CDP_JWT`), menolak izin `Withdraw`, dan mewajibkan IP Whitelist sebelum mengenkripsi ke SQLite.
-   * Tersedia tombol **"Coba Dulu Tanpa API Key (Mode Jelajah)"** bagi pemula.
+### 3.1 Granular Risk Controls
+- **Session Equity**: Working capital balance in USDT assigned to the trading loop.
+- **Risk per Trade**: Configurable between **0.25% and 10.0%**.
+  - `SAFE` (≤ 2.0%): Standard institutional swing allocation.
+  - `CAUTION` (2.1% – 3.0%): Elevated volatility buffer.
+  - `HIGH RISK` (> 3.0% or Leverage > 5x): Requires explicit user acknowledgement via confirmation checkbox.
+- **Max Leverage Cap**: Hard-capped between **1x and 25x** (Engine default recommends 2x–3x).
 
-3. **Kalkulator Risiko (`/risk`):**
-   * 3 Preset aman: **Konservatif** (`0,25%` / `2×`), **Seimbang** (`0,50%` / `3×`), dan **Kustom (Lanjutan)** (batas maksimal UI `2%` risiko & `10×` leverage).
-   * Otomatis menerjemahkan angka fraksi menjadi estimasi rugi nyata dalam **USDT dan Rupiah** (mis. `0,50%` dari `$100` = **`$0.50` / `~Rp8.000`**).
-   * Memilih leverage **di atas `5×`** wajib mencentang kotak konfirmasi sadar risiko.
-
-4. **Biaya Platform (`/fees`):**
-   * Membandingkan biaya entry/exit *maker-first*, total *round-trip bps*, dan interval *funding* antar bursa.
-
-5. **Mode Jelajah (`/explore`):**
-   * Ringkasan aturan teknis 2026 dari seluruh 5 bursa target tanpa perlu login API key.
-
-6. **Lab Backtest (`/backtest`):**
-   * Menampilkan **Smart Venue Hint** (bursa CEX berbiaya total efektif + funding paling rendah saat ini).
-   * Tempel data OHLCV CSV Anda, tentukan `Train Bars`, `Purge Gap`, `Test Bars`, dan `Sealed Holdout`, lalu klik **Jalankan Walk-Forward Evaluator** untuk melihat status `LULUS` / `OVERFIT`, **WFE**, **DSR**, dan tabel **Cost-Stress Ladder**.
+### 3.2 Real-Time HUD Interpretation
+- **Fear & Greed Index Gauge**: Renders semi-circle SVG needle using live sentiment data:
+  - `EXTREME FEAR` (0–24): Trend shorting allowed, trailing stop-losses tightened, no knife-catching.
+  - `FEAR` (25–39): Healthy trend pullback regime ("wall of worry").
+  - `NEUTRAL` (40–59): Balanced execution.
+  - `GREED` / `EXTREME GREED` (60–100): Overheated funding caution; entry sizes throttled to prevent long squeezes.
+- **Macro Event Countdown**: Tracks remaining time to high-impact 2027 FOMC and US CPI releases. Scalping entries are automatically paused within the active window (15m prior to 90m post release).
 
 ---
 
-## 5. Aturan Khusus 5 Bursa Target (2026)
+## Chapter 4: Trading Session Runner Operations
 
-Pastikan akun bursa Anda memenuhi syarat berikut sebelum menghubungkan API key nyata (`src/adapters/venue_drivers.py`):
+The trading runner continuously evaluates market data, computes indicators, classifies MTF regimes, scores trade confluence, and dispatches protected orders.
 
-| Bursa (`ccxt` ID) | Pengaturan Wajib di Akun Bursa | Catatan Penting 2026 |
-|---|---|---|
-| **Binance USDS-M** (`binanceusdm`) | Aktifkan akun Futures dulu → **`One-Way Mode`** & **`Single-Asset Mode`**; Read + Futures Trade; wajib IP Whitelist. | Stop-loss memakai Algo Order API (`trigger=True`); WS terbagi `/public`, `/market`, `/private`; mode demo memakai `enable_demo_trading(True)` (`demo.binance.com`). |
-| **Bybit** (`bybit`) | Akun Unified Trading → **`One-Way Mode`**; Read + Trade Derivatives; wajib IP Whitelist. | Diskon MNT **tidak** berlaku untuk API bot; key tanpa IP Whitelist kedaluwarsa setelah **90 hari**. |
-| **OKX** (`okx`) | Wajib siapkan **`passphrase`** API; **`One-Way Mode`**; wajib IP Whitelist. | Port WS `:8443` sudah pensiun (pakai `:443`); ukuran orderbook dalam kontrak (`ctVal`); key tanpa IP dihapus setelah **14 hari** inaktif. |
-| **Coinbase INTX** (`coinbaseinternational`) | Gunakan **CDP API key** (`Ed25519`/`ES256 JWT`) dengan izin Read + Trade portfolio. | INTX perpetual routed via gateway Deribit (`params.route`); perhatikan tier biaya aktual agar lolos *Cost Gate*. |
-| **Kraken Futures** (`krakenfutures`) | Buat API key **terpisah dari Kraken Spot**; aktifkan Futures Trade saja. | Mendukung Unified WS & *dead-man's switch* (`cancelAllOrdersAfter`). |
+### 4.1 Running via Local Web UI
+1. Unlock dashboard at `http://127.0.0.1:8765`.
+2. Scroll to the **Trading Runner (Demo / Live)** card.
+3. Select connected account, trading pair (e.g., `BTC/USDT:USDT`, `DOGE/USDT:USDT`), timeframe, and execution mode:
+   - `SHADOW`: Connects to real exchange feeds, processes indicators, logs signal decisions, but sends **zero orders**.
+   - `DEMO / TESTNET`: Dispatches real orders to exchange Demo Trading accounts with automated Stop-Loss placement.
+   - `LIVE MAINNET`: Dispatches real capital orders on mainnet (requires explicit confirmation).
+4. Click **Start Runner**. Controls lock automatically while active.
+5. Click **Stop Runner (Safe-Close)** to safely cancel unfilled entry orders and verify that open positions have server-side Stop-Loss protection.
+
+### 4.2 Running Headless via CLI
+```bash
+# Run one evaluation cycle on Bybit Demo
+uv run python -m src.runtime.session_runner \
+  --exchange bybit \
+  --account laptop_main \
+  --symbol BTC/USDT:USDT \
+  --timeframe 15m \
+  --mode demo \
+  --once
+
+# Run continuous 15-second loop
+uv run python -m src.runtime.session_runner \
+  --exchange bybit \
+  --account laptop_main \
+  --symbol ETH/USDT:USDT \
+  --timeframe 15m \
+  --mode demo \
+  --interval 15.0
+```
 
 ---
 
-## 6. Keamanan Kredensial & Penyimpanan Lokal (SQLite WAL)
+## Chapter 5: Incident Response & Emergency Procedures
 
-* **Lokasi Data Default:** `~/.dandelion/dandelion.db` (SQLite mode `WAL`) dan `~/.dandelion/dandelion.lock`.
-* **Enkripsi Kredensial:**
-  * Jika `DANDELION_MASTER_PASSPHRASE` disetel, KEK 256-bit diturunkan di RAM memakai **Scrypt** (`salt` disimpan terpisah di `runtime_kv_state`), lalu tiap akun dienkripsi dengan **DEK acak + AES-256-GCM + AAD** (`account_id|exchange_id|key_version`).
-  * Jika passphrase tidak diisi, sesi berjalan memakai KEK sementara di RAM (*ephemeral*) — cocok untuk **Mode Jelajah**.
-* **Tabel Append-Only:** `decision_log`, `wave_allocation_log`, `execution_telemetry_log`, dan `security_audit_log` dilindungi trigger SQLite agar tidak bisa di-`UPDATE` atau di-`DELETE`.
-* **Backup Aman:** Gunakan `SQLiteAuditStorage.backup_to(dest_path)` untuk menyalin database secara online tanpa merusak file `WAL`.
-* **Peringatan Kedaluwarsa:** Gunakan `evaluate_api_key_expiry_warning()` untuk memantau batas 14 hari (OKX) dan 90 hari (Bybit).
+### 5.1 Emergency Kill-Switch
+If anomalous market volatility occurs or manual intervention is needed:
+1. Click **Emergency Kill-Switch** in the dashboard.
+2. Confirm the prompt (`CONFIRM_KILL`).
+3. **Immediate Impact**: Trips the global `CircuitBreaker`. All new entry orders across every connected account are blocked instantly.
+4. **Protection Preservation**: Existing exchange-side `reduceOnly` Stop-Loss orders remain active on exchange servers.
+5. **Resetting**: Click **Reset Kill-Switch** (`CONFIRM_RESET`) to restore normal operations.
 
----
-
-## 7. Validasi Strategi di Lab Backtest (Walk-Forward)
-
-**Jangan pernah menaikkan modal strategi yang belum lolos lab ilmiah (`src/backtest/walk_forward.py`):**
-
-1. Bungkus histori OHLCV, `mark_price`, `funding_rate`, serta opsional `orderbook` dan `FootprintBarStats` ke dalam `BacktestBar`.
-2. Kunci jendela terakhir sebagai **`sealed_holdout_bars`** dan pasang **`purge_gap_bars`** (`>= 2×` durasi tahanan posisi maksimal).
-3. Gunakan asumsi realistis di `BacktestConfig`: **`touch_through_ticks >= 1`** agar limit *postOnly* hanya dianggap terisi bila harga benar-benar menembus antrian.
-4. **Kriteria Lulus (`is_overfit == False`):**
-   * `aggregated_oos_metrics.net_profit_usdt > 0`
-   * `mean_wfe >= 0.5`
-   * `deflated_sharpe_ratio >= 0.95`
-   * Tier `STANDARD` pada `evaluate_cost_stress_ladder()` tetap profit
-   * `run_circular_shift_placebo()` menghasilkan `p_value < 0.05`
+### 5.2 Safe Laptop Shutdown
+Before putting your laptop to sleep or closing the lid:
+1. Check the top header badge:
+   - `SAFE TO CLOSE LAPTOP` (Green): Zero resting entry orders; all open positions have active server-side Stop-Loss orders.
+   - `DO NOT CLOSE — ACTIVE ENTRY ORDERS` (Red): Entry orders are resting in the orderbook. Click **Pause All Entries** or stop the runner to cancel pending orders before closing the lid.
+2. The runner integrates `KeepAwakeController` to prevent operating system sleep while a trading loop is running.
