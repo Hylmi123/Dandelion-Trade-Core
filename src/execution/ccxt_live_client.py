@@ -2,6 +2,8 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import cast
 
+import ccxt
+
 from src.adapters.ccxt_futures import create_ccxt_futures_client
 from src.adapters.venue_drivers import (
     UnknownVenueDriverError,
@@ -67,7 +69,7 @@ class CCXTLiveOrderClient:
     async def _call(self, method_name: str, *args: object, **kwargs: object) -> object:
         fn = getattr(self._client, method_name, None)
         if not callable(fn):
-            raise RuntimeError(f"CCXT client missing method '{method_name}'.")
+            raise TypeError(f"CCXT client missing callable method '{method_name}'.")
         return await cast(Callable[..., Awaitable[object]], fn)(*args, **kwargs)
 
     def _normalize_order_request(
@@ -139,7 +141,7 @@ class CCXTLiveOrderClient:
             mapped_params,
         )
         if not isinstance(res, Mapping):
-            raise RuntimeError("create_order() returned non-mapping response.")
+            raise TypeError("create_order() returned non-mapping response.")
         return res
 
     async def fetch_order(
@@ -150,7 +152,7 @@ class CCXTLiveOrderClient:
     ) -> Mapping[str, object]:
         res = await self._call("fetch_order", order_id, symbol, dict(params or {}))
         if not isinstance(res, Mapping):
-            raise RuntimeError("fetch_order() returned non-mapping response.")
+            raise TypeError("fetch_order() returned non-mapping response.")
         return res
 
     async def cancel_order(
@@ -201,7 +203,14 @@ class CCXTLiveOrderClient:
                             if oid is not None:
                                 seen_ids.add(str(oid))
                             merged.append(row)
-                except Exception as exc:
+                except (
+                    ccxt.BaseError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                    KeyError,
+                ) as exc:
                     logger.warning(
                         "Trigger open orders query skipped [exch=%s]: %s",
                         self._exchange_id,
