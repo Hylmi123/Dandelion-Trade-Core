@@ -127,6 +127,7 @@ class LocalDashboardState(BaseModel):
     active_regime: MarketRegime = MarketRegime.WARMUP
     daily_drawdown_pct: Decimal = Decimal(0)
     max_daily_drawdown_pct: Decimal = Decimal("5.0")
+    overlay_symbol: str | None = None
     overlay_entry_price: Decimal | None = None
     overlay_tp_price: Decimal | None = None
     overlay_sl_price: Decimal | None = None
@@ -243,14 +244,27 @@ def create_local_web_app(
         macro_calendar if macro_calendar is not None else build_default_macro_calendar()
     )
 
+    def _clear_live_overlays() -> None:
+        state.overlay_symbol = None
+        state.overlay_entry_price = None
+        state.overlay_mark_price = None
+        state.overlay_sl_price = None
+        state.overlay_tp_price = None
+
     def _on_runner_step(step: SessionStepSummary) -> None:
         state.active_regime = step.regime
         state.chart_symbol = step.symbol
-        state.overlay_mark_price = step.mark_price
-        state.overlay_sl_price = step.sl_price
-        state.overlay_tp_price = step.tp_price
-        if step.orders_dispatched > 0:
-            state.open_positions_count = max(state.open_positions_count, 1)
+        state.open_positions = list(step.open_positions)
+        state.open_positions_count = len(step.open_positions)
+        state.active_entry_orders = step.active_entry_orders
+        if step.open_positions:
+            state.overlay_symbol = step.symbol
+            state.overlay_entry_price = step.entry_price
+            state.overlay_mark_price = step.mark_price
+            state.overlay_sl_price = step.sl_price
+            state.overlay_tp_price = step.tp_price
+        else:
+            _clear_live_overlays()
 
     runner_manager = SessionRunnerManager(
         vault=vault,
@@ -334,16 +348,15 @@ def create_local_web_app(
 
     def _connected_accounts() -> tuple[tuple[str, str, str, bool], ...]:
         if isinstance(storage, SQLiteAuditStorage):
-            return tuple(
-                (
-                    r.account_id,
-                    r.exchange_id,
-                    r.api_key_fingerprint,
-                    f"{r.exchange_id.lower()}:{r.account_id}" in state.paused_accounts,
-                )
-                for r in storage.load_encrypted_credentials()
-                if not r.revoked
-            )
+            rows: list[tuple[str, str, str, bool]] = []
+            for r in storage.load_encrypted_credentials():
+                if r.revoked:
+                    continue
+                composite = f"{r.exchange_id.lower()}:{r.account_id}"
+                allowed_acc, _ = circuit_breaker.is_entry_allowed(r.account_id)
+                is_paused = (composite in state.paused_accounts) or (not allowed_acc)
+                rows.append((r.account_id, r.exchange_id, r.api_key_fingerprint, is_paused))
+            return tuple(rows)
         return ()
 
     def _mode_label(strings_lang: str) -> str:
@@ -463,6 +476,14 @@ def create_local_web_app(
         exch, acc_id = acc_ref.split(":", maxsplit=1)
         exch = exch.strip().lower()
         acc_id = acc_id.strip()
+        if f"{exch}:{acc_id}" in state.paused_accounts:
+            msg = (
+                f"Akun {acc_id} ({exch}) sedang dijeda manual. Klik 'Aktifkan' di tabel akun dulu."
+                if active_lang == "id"
+                else f"Account {acc_id} ({exch}) is paused manually. Enable it first."
+            )
+            return JSONResponse({"ok": False, "error": msg}, status_code=400)
+
         symbol = form.get("symbol", "BTC/USDT:USDT").strip()
         timeframe = form.get("timeframe", "15m").strip()
         runner_mode = form.get("runner_mode", "shadow").strip().lower()
@@ -530,6 +551,10 @@ def create_local_web_app(
         state.chart_exchange_id = exch
         state.chart_symbol = normalize_chart_symbol(symbol)
         state.chart_timeframe = timeframe
+        state.open_positions = []
+        state.open_positions_count = 0
+        state.active_entry_orders = 0
+        _clear_live_overlays()
         state.mode = (
             WebMode.LIVE if (rt_mode == RuntimeMode.LIVE and env_lit == "mainnet") else WebMode.SHADOW
         )
@@ -561,6 +586,9 @@ def create_local_web_app(
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         await runner_manager.stop()
+        state.active_entry_orders = 0
+        if not state.open_positions:
+            _clear_live_overlays()
         if state.mode == WebMode.LIVE:
             state.mode = WebMode.SHADOW
         msg = (
@@ -618,11 +646,14 @@ def create_local_web_app(
             max_daily_drawdown_pct=state.max_daily_drawdown_pct,
             macro_calendar=active_calendar,
         )
+        symbol_matches = (
+            state.overlay_symbol is None or state.overlay_symbol == state.chart_symbol
+        )
         overlays = ChartOverlayLevels(
-            entry_price=state.overlay_entry_price,
-            tp_price=state.overlay_tp_price,
-            sl_price=state.overlay_sl_price,
-            mark_price=state.overlay_mark_price,
+            entry_price=state.overlay_entry_price if symbol_matches else None,
+            tp_price=state.overlay_tp_price if symbol_matches else None,
+            sl_price=state.overlay_sl_price if symbol_matches else None,
+            mark_price=state.overlay_mark_price if symbol_matches else None,
         )
         hud_html = render_market_chart_and_hud_html(
             lang=strings.lang,
@@ -721,8 +752,9 @@ def create_local_web_app(
             return HTMLResponse("Forbidden: invalid CSRF token.", status_code=403)
 
         composite_key = f"{exchange_id.strip().lower()}:{account_id.strip()}"
-        if composite_key in state.paused_accounts:
-            state.paused_accounts.remove(composite_key)
+        allowed_acc, _ = circuit_breaker.is_entry_allowed(account_id)
+        if composite_key in state.paused_accounts or not allowed_acc:
+            state.paused_accounts.discard(composite_key)
             circuit_breaker.reset_account(account_id)
             msg = (
                 f"Akun {account_id} ({exchange_id}) diaktifkan kembali."
