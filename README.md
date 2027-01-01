@@ -1,4 +1,4 @@
-# Dandelion Trade Core (`v2.0.0`)
+# Dandelion Trade Core (`v2.0.1`)
 
 [![Python Version](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](https://www.python.org/)
 [![Package Manager](https://img.shields.io/badge/uv-locked-purple)](https://docs.astral.sh/uv/)
