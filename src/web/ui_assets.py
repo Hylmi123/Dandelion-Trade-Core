@@ -301,7 +301,9 @@ UI_JS = """
         let line=(isId?'Siklus selesai: ':'Cycles completed: ')+(st.cycles_completed||0);
         if(st.last_step){
           const ls=st.last_step;
-          line+=' | '+ls.symbol+' '+ls.regime+' -> '+ls.action+' (score '+ls.score.toFixed(1)+')';
+          const posLen=Array.isArray(ls.open_positions)?ls.open_positions.length:0;
+          line+=' | '+ls.symbol+' '+ls.regime+' -> '+ls.action+' (score '+ls.score.toFixed(1)+')'
+            +' | filled: '+(ls.filled_orders||0)+' | open_pos: '+posLen;
         }
         runSum.textContent=line;
         if(runErr)runErr.textContent=st.last_error||'';
@@ -354,7 +356,15 @@ UI_JS = """
     const regimeBadge=document.getElementById('dtc-hud-regime-badge');
     const hudAdvice=document.getElementById('dtc-hud-advice');
     const overlay=overlayEl?JSON.parse(overlayEl.textContent||'{}'):{};
+    const initOverlaySym=(symSel?symSel.value:'').trim().toUpperCase();
     let activeTf=canvas.dataset.defaultTf||'15m';
+    function normSymLocal(s){
+      const c=(s||'').trim().toUpperCase().replace(/[_-]/g,'/');
+      if(!c)return '';
+      if(c.includes(':'))return c;
+      if(c.includes('/'))return c+':USDT';
+      return (c.endsWith('USDT')&&c.length>4?c.slice(0,-4):c)+'/USDT:USDT';
+    }
     function fmtPrice(pv){
       if(pv>=100)return pv.toFixed(1);
       if(pv>=1)return pv.toFixed(3);
@@ -369,7 +379,7 @@ UI_JS = """
       ctx.textAlign='center';
       ctx.fillText((msg||'No candle data available').slice(0,95),canvas.width/2,canvas.height/2);
     }
-    function drawCandles(candles,errMsg){
+    function drawCandles(candles,errMsg,activeSym){
       const w=canvas.width;const h=canvas.height;
       const padL=12;const padR=88;const padT=18;const padB=24;
       const plotW=w-padL-padR;const plotH=h-padT-padB;
@@ -381,21 +391,26 @@ UI_JS = """
         if(c.low<minP)minP=c.low;
         if(c.high>maxP)maxP=c.high;
       });
+      const showOverlay=(
+        !activeSym||!initOverlaySym||normSymLocal(activeSym)===normSymLocal(initOverlaySym)
+      );
       const ovKeys=[
         ['entry','#3b82f6','ENTRY'],
         ['tp','#22c55e','TP'],
         ['sl','#ef4444','SL'],
         ['mark_price','#f59e0b','MARK']
       ];
-      ovKeys.forEach(([k])=>{
-        const v=overlay[k];
-        if(typeof v==='number'&&isFinite(v)&&v>0){
-          if(v>=minP*0.8&&v<=maxP*1.2){
-            if(v<minP)minP=v;
-            if(v>maxP)maxP=v;
+      if(showOverlay){
+        ovKeys.forEach(([k])=>{
+          const v=overlay[k];
+          if(typeof v==='number'&&isFinite(v)&&v>0){
+            if(v>=minP*0.8&&v<=maxP*1.2){
+              if(v<minP)minP=v;
+              if(v>maxP)maxP=v;
+            }
           }
-        }
-      });
+        });
+      }
       const span=Math.max(maxP-minP,maxP*0.001,1e-12);
       const lo=minP-span*0.08;const hi=maxP+span*0.08;
       const yOf=(p)=>padT+plotH-((p-lo)/(hi-lo))*plotH;
@@ -424,17 +439,19 @@ UI_JS = """
       ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle='#cbd5e1';
       ctx.beginPath();ctx.moveTo(padL,ly);ctx.lineTo(w-padR,ly);ctx.stroke();
       ctx.restore();
-      ovKeys.forEach(([k,color,label])=>{
-        const v=overlay[k];
-        if(typeof v!=='number'||!isFinite(v)||v<=0)return;
-        const y=Math.max(padT,Math.min(padT+plotH,yOf(v)));
-        ctx.save();ctx.setLineDash([6,4]);ctx.strokeStyle=color;ctx.lineWidth=1.5;
-        ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
-        ctx.restore();
-        ctx.fillStyle=color;ctx.fillRect(padL+4,y-14,44,13);
-        ctx.fillStyle='#020617';ctx.font='bold 9px system-ui,sans-serif';
-        ctx.fillText(label,padL+8,y-4);
-      });
+      if(showOverlay){
+        ovKeys.forEach(([k,color,label])=>{
+          const v=overlay[k];
+          if(typeof v!=='number'||!isFinite(v)||v<=0)return;
+          const y=Math.max(padT,Math.min(padT+plotH,yOf(v)));
+          ctx.save();ctx.setLineDash([6,4]);ctx.strokeStyle=color;ctx.lineWidth=1.5;
+          ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle=color;ctx.fillRect(padL+4,y-14,44,13);
+          ctx.fillStyle='#020617';ctx.font='bold 9px system-ui,sans-serif';
+          ctx.fillText(label,padL+8,y-4);
+        });
+      }
       ctx.fillStyle='#64748b';ctx.font='10px ui-monospace,monospace';ctx.textAlign='center';
       const firstTs=new Date(candles[0].timestamp_ms).toISOString().slice(11,16);
       const lastTs=new Date(candles[candles.length-1].timestamp_ms).toISOString().slice(11,16);
@@ -494,7 +511,7 @@ UI_JS = """
         }
         const data=await res.json();
         if(symSel&&data.symbol&&document.activeElement!==symSel){symSel.value=data.symbol;}
-        drawCandles(data.candles||[],data.error);
+        drawCandles(data.candles||[],data.error,data.symbol||rawSym);
         if(statusEl){
           const ok=(data.candles||[]).length>0;
           statusEl.className='badge '+(ok?(data.cached?'warn':'ok'):'danger');

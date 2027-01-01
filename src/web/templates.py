@@ -164,7 +164,7 @@ def _render_runner_card(
     err_html = (
         f"<p id='dtc-runner-err' class='hint' style='color:#fca5a5'>{escape(last_err)}</p>"
         if last_err
-        else "<p id='dtc-runner-err' class='hint'></p>"
+        else "<p id='dtc-runner-err' class='hint' style='color:#fca5a5'></p>"
     )
     info_txt = f"Siklus selesai: {cycles}" if is_id else f"Cycles completed: {cycles}"
     last_step = status.get("last_step")
@@ -173,7 +173,13 @@ def _render_runner_card(
         ls_reg = str(last_step.get("regime") or "")
         ls_act = str(last_step.get("action") or "")
         ls_score = float(str(last_step.get("score") or 0.0))
-        info_txt += f" | {ls_sym} {ls_reg} -> {ls_act} (score {ls_score:.1f})"
+        ls_filled = int(str(last_step.get("filled_orders") or 0))
+        ls_pos = last_step.get("open_positions")
+        pos_len = len(ls_pos) if isinstance(ls_pos, list) else 0
+        info_txt += (
+            f" | {ls_sym} {ls_reg} -> {ls_act} (score {ls_score:.1f}) "
+            f"| filled: {ls_filled} | open_pos: {pos_len}"
+        )
 
     if running:
         action_html = (
@@ -357,23 +363,34 @@ def render_dashboard_page(
     pos_empty = "Belum ada posisi terbuka saat ini." if is_id else "No open trades at the moment."
     pos_rows = "".join(
         f"<tr><td>{escape(sym)}</td><td>{escape(side)}</td><td>{escape(qty)}</td>"
-        f"<td>${escape(entry)}</td><td><span class='badge ok'>{escape(sl_info)}</span></td></tr>"
+        f"<td>${escape(entry)}</td>"
+        f"<td><span class='badge {'danger' if sl_info == 'NO SL' else 'ok'}'>"
+        f"{escape(sl_info)}</span></td></tr>"
         for sym, side, qty, entry, sl_info in open_positions
     ) or f"<tr><td colspan='5'>{pos_empty}</td></tr>"
 
     hist_title = "Riwayat Trade / Eksekusi Terbaru" if is_id else "Recent Trade History"
     hist_empty = "Belum ada riwayat trade tercatat." if is_id else "No recorded trades yet."
-    hist_rows = "".join(
-        f"<tr><td>{escape(t.recorded_at.strftime('%Y-%m-%d %H:%M'))}</td>"
-        f"<td>{escape(t.account_id)}</td><td>{escape(t.symbol)}</td>"
-        f"<td>{escape(t.side.value)}</td><td>{escape(t.outcome.value)}</td>"
-        f"<td>{t.filled_quantity}</td>"
-        f"<td>{'' if t.avg_fill_price is None else f'${t.avg_fill_price}'}</td>"
-        f"<td>${t.estimated_fee_usdt:.4f}</td>"
-        f"<td><span class='badge {'ok' if t.sl_protected else 'danger'}'>"
-        f"{'YA' if t.sl_protected else 'CEK'}</span></td></tr>"
-        for t in recent_trades
-    ) or f"<tr><td colspan='9'>{hist_empty}</td></tr>"
+    th_note = "Alasan" if is_id else "Note"
+    hist_rows_list: list[str] = []
+    for t in recent_trades:
+        if t.filled_quantity <= Decimal(0):
+            sl_badge = "<span class='badge info'>-</span>"
+        elif t.sl_protected:
+            sl_badge = f"<span class='badge ok'>{'YA' if is_id else 'YES'}</span>"
+        else:
+            sl_badge = f"<span class='badge danger'>{'CEK' if is_id else 'CHECK'}</span>"
+        px_txt = "" if t.avg_fill_price is None else f"${t.avg_fill_price}"
+        note_short = escape((t.note or "").strip()[:70])
+        hist_rows_list.append(
+            f"<tr><td>{escape(t.recorded_at.strftime('%Y-%m-%d %H:%M'))}</td>"
+            f"<td>{escape(t.account_id)}</td><td>{escape(t.symbol)}</td>"
+            f"<td>{escape(t.side.value)}</td><td>{escape(t.outcome.value)}</td>"
+            f"<td>{t.filled_quantity}</td><td>{escape(px_txt)}</td>"
+            f"<td>${t.estimated_fee_usdt:.4f}</td><td>{sl_badge}</td>"
+            f"<td class='hint' style='white-space:normal;max-width:260px'>{note_short}</td></tr>"
+        )
+    hist_rows = "".join(hist_rows_list) or f"<tr><td colspan='10'>{hist_empty}</td></tr>"
 
     modal_html = (
         "<div id='dtc-kill-modal' class='modal-bg' role='dialog' aria-modal='true'>"
@@ -421,7 +438,7 @@ def render_dashboard_page(
         f"<div class='card'><h3>{hist_title}</h3>"
         "<div class='table-scroll'><table><thead><tr>"
         "<th>UTC</th><th>Account</th><th>Symbol</th><th>Side</th><th>Outcome</th>"
-        "<th>Filled</th><th>Price</th><th>Fee</th><th>SL</th>"
+        f"<th>Filled</th><th>Price</th><th>Fee</th><th>SL</th><th>{th_note}</th>"
         f"</tr></thead><tbody>{hist_rows}</tbody></table></div></div>{modal_html}"
     )
     return _render_layout(
