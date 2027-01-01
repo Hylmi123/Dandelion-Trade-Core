@@ -35,7 +35,13 @@ from src.execution.allocation_models import (
 from src.execution.ccxt_live_client import CCXTLiveOrderClient
 from src.execution.circuit_breaker import CircuitBreaker
 from src.execution.live_executor import LiveOrderExecutor
-from src.execution.live_models import LiveExecutorConfig, LiveExecutorError
+from src.execution.live_models import (
+    ExecutionOutcome,
+    LiveExecutorConfig,
+    LiveExecutorError,
+    to_decimal_safe,
+    to_optional_decimal,
+)
 from src.execution.multi_account_allocator import MultiAccountLiquidityAllocator
 from src.fees.fee_registry import VenueFeeRegistry, build_default_fee_registry
 from src.fundamentals.macro_sentiment import (
@@ -190,7 +196,13 @@ class SessionStepSummary(BaseModel):
     score: float
     approved: bool
     orders_dispatched: int
+    filled_orders: int = 0
+    active_entry_orders: int = 0
+    open_positions: tuple[tuple[str, str, str, str, str], ...] = ()
+    breaker_blocked: bool = False
+    breaker_reason: str | None = None
     battery_critical: bool
+    entry_price: Decimal | None = None
     mark_price: Decimal | None = None
     sl_price: Decimal | None = None
     tp_price: Decimal | None = None
@@ -215,6 +227,89 @@ class SessionStatusSnapshot(BaseModel):
 
 
 StepCallbackFn = Callable[[SessionStepSummary], None]
+
+
+async def _fetch_live_position_state(
+    live_client: CCXTLiveOrderClient,
+    *,
+    symbol: str,
+    contract_size: Decimal,
+) -> tuple[
+    tuple[tuple[str, str, str, str, str], ...],
+    int,
+    Decimal | None,
+    Decimal | None,
+    Decimal | None,
+    Decimal | None,
+]:
+    """Read real open positions and protection orders directly from exchange."""
+    open_orders = await live_client.fetch_open_orders(symbol)
+    active_entries = 0
+    active_sl: Decimal | None = None
+    active_tp: Decimal | None = None
+
+    for ord_row in open_orders:
+        is_reduce = bool(ord_row.get("reduceOnly"))
+        ord_type = str(ord_row.get("type") or "").strip().lower()
+        trig = to_optional_decimal(ord_row.get("stopPrice")) or to_optional_decimal(
+            ord_row.get("triggerPrice")
+        )
+        limit_px = to_optional_decimal(ord_row.get("price"))
+        if is_reduce or "stop" in ord_type or trig is not None:
+            if trig is not None and active_sl is None:
+                active_sl = trig
+            elif is_reduce and limit_px is not None and active_tp is None:
+                active_tp = limit_px
+        else:
+            active_entries += 1
+
+    raw_positions = await live_client.fetch_positions((symbol,))
+    parsed_positions: list[tuple[str, str, str, str, str]] = []
+    pos_entry: Decimal | None = None
+    pos_mark: Decimal | None = None
+
+    for pos in raw_positions:
+        pos_sym = str(pos.get("symbol") or "").strip().upper()
+        if pos_sym and pos_sym != symbol:
+            continue
+        contracts = to_decimal_safe(pos.get("contracts"))
+        if contracts <= Decimal(0):
+            info = pos.get("info")
+            if isinstance(info, dict):
+                contracts = abs(to_decimal_safe(info.get("size")))
+        if contracts <= Decimal(0):
+            continue
+        base_qty = contracts * contract_size if contract_size > Decimal(0) else contracts
+        side_raw = str(pos.get("side") or "").strip().upper()
+        if not side_raw:
+            info = pos.get("info")
+            if isinstance(info, dict):
+                side_raw = str(info.get("side") or "").strip().upper()
+        side_txt = "LONG" if side_raw in ("LONG", "BUY") else "SHORT"
+        entry_px = to_optional_decimal(pos.get("entryPrice"))
+        mark_px = to_optional_decimal(pos.get("markPrice"))
+        sl_px = active_sl or to_optional_decimal(pos.get("stopLossPrice"))
+        tp_px = active_tp or to_optional_decimal(pos.get("takeProfitPrice"))
+        if pos_entry is None:
+            pos_entry = entry_px
+        if pos_mark is None:
+            pos_mark = mark_px
+        if active_sl is None and sl_px is not None:
+            active_sl = sl_px
+        if active_tp is None and tp_px is not None:
+            active_tp = tp_px
+        sl_label = f"SL {sl_px}" if sl_px is not None else "NO SL"
+        entry_txt = str(entry_px) if entry_px is not None else "0"
+        parsed_positions.append((symbol, side_txt, str(base_qty), entry_txt, sl_label))
+
+    return (
+        tuple(parsed_positions),
+        active_entries,
+        pos_entry,
+        pos_mark,
+        active_sl,
+        active_tp,
+    )
 
 
 class TradingSessionRunner:
@@ -482,6 +577,66 @@ class TradingSessionRunner:
                     )
                 ),
             )
+
+            filled_count = sum(
+                1 for tel in step_res.live_telemetry if tel.filled_quantity > Decimal(0)
+            )
+            blocked_tel = next(
+                (
+                    tel
+                    for tel in step_res.live_telemetry
+                    if tel.outcome == ExecutionOutcome.BLOCKED_CIRCUIT_BREAKER
+                ),
+                None,
+            )
+            allowed_now, breaker_msg = self._breaker.is_entry_allowed(self._cfg.account_id)
+            breaker_blocked = blocked_tel is not None or not allowed_now
+            breaker_reason = (
+                blocked_tel.note if blocked_tel is not None else (None if allowed_now else breaker_msg)
+            )
+
+            real_positions: tuple[tuple[str, str, str, str, str], ...] = ()
+            active_entries = 0
+            ov_entry: Decimal | None = None
+            ov_mark: Decimal | None = None
+            ov_sl: Decimal | None = None
+            ov_tp: Decimal | None = None
+            if live_client is not None:
+                try:
+                    (
+                        real_positions,
+                        active_entries,
+                        ov_entry,
+                        ov_mark,
+                        ov_sl,
+                        ov_tp,
+                    ) = await _fetch_live_position_state(
+                        live_client,
+                        symbol=self._norm_symbol,
+                        contract_size=metadata.contract_size,
+                    )
+                except (
+                    FuturesAdapterError,
+                    LiveExecutorError,
+                    OSError,
+                    TimeoutError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    logger.warning(
+                        "Live position sync skipped [exch=%s, sym=%s]: %s",
+                        self._cfg.exchange_id,
+                        self._norm_symbol,
+                        type(exc).__name__,
+                    )
+
+            note = (
+                breaker_reason
+                or step_res.wave_plan.rejection_reason
+                or decision.rejection_reason
+                or "OK"
+            )
             summary = SessionStepSummary(
                 cycle=self._cycle_count,
                 timestamp_utc=step_res.timestamp,
@@ -491,11 +646,17 @@ class TradingSessionRunner:
                 score=decision.total_score,
                 approved=step_res.wave_plan.approved,
                 orders_dispatched=step_res.live_orders_dispatched,
+                filled_orders=filled_count,
+                active_entry_orders=active_entries,
+                open_positions=real_positions,
+                breaker_blocked=breaker_blocked,
+                breaker_reason=breaker_reason,
                 battery_critical=battery_tripped,
-                mark_price=mark_price_val,
-                sl_price=sl_price,
-                tp_price=tp_price,
-                note=step_res.wave_plan.rejection_reason or decision.rejection_reason or "OK",
+                entry_price=ov_entry if real_positions else None,
+                mark_price=(ov_mark or mark_price_val) if real_positions else None,
+                sl_price=ov_sl if real_positions else None,
+                tp_price=ov_tp if real_positions else None,
+                note=note,
             )
             if self._on_step is not None:
                 self._on_step(summary)
@@ -567,13 +728,27 @@ class SessionRunnerManager:
     def _handle_step(self, step: SessionStepSummary) -> None:
         self._cycles_completed = step.cycle
         self._last_step = step
-        self._last_error = None
+        self._last_error = (
+            f"CircuitBreaker aktif: {step.breaker_reason}"
+            if step.breaker_blocked and step.breaker_reason
+            else None
+        )
         if self._on_step is not None:
             self._on_step(step)
 
     async def start(self, config: SessionRunConfig) -> SessionStatusSnapshot:
         if self._task is not None and not self._task.done():
             raise RuntimeError("Trading runner is already active; stop it first.")
+
+        allowed, reason = self._breaker.is_entry_allowed(config.account_id)
+        if not allowed:
+            if reason is not None and "safe-close requested" in reason.lower():
+                self._breaker.reset_account(config.account_id)
+            else:
+                raise RuntimeError(
+                    f"Account '{config.account_id}' is blocked by CircuitBreaker: {reason}"
+                )
+
         runner = TradingSessionRunner(
             config,
             vault=self._vault,
@@ -588,6 +763,7 @@ class SessionRunnerManager:
         self._config = config
         self._stop_event = stop_event
         self._cycles_completed = 0
+        self._last_step = None
         self._last_error = None
 
         async def _guarded_loop() -> None:
@@ -725,7 +901,7 @@ async def _run_cli_async(args: argparse.Namespace) -> None:
             on_step=lambda s: print(
                 f"[cycle={s.cycle}] {s.symbol} regime={s.regime.value} "
                 f"action={s.action.value} score={s.score:.1f} "
-                f"dispatched={s.orders_dispatched} note={s.note}"
+                f"filled={s.filled_orders} open_pos={len(s.open_positions)} note={s.note}"
             ),
         )
         stop_ev = asyncio.Event()
