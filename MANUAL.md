@@ -1,6 +1,6 @@
-# Dandelion Trade Core — Operator Manual & Wiki (`v2.0.0`)
+# Dandelion Trade Core — Operator Manual & Wiki (`v2.0.1`)
 
-This manual details setup, security, risk configuration, and live operational procedures for running `dandelion-trade-core` in production or demo environments.
+This manual details setup, security, risk configuration, live operational procedures, and troubleshooting for running `dandelion-trade-core` in production or demo environments.
 
 ---
 
@@ -38,7 +38,7 @@ Navigate to **Connect Exchange (`/onboarding`)** in the local dashboard (`http:/
 Before generating API credentials on your exchange:
 1. **Account Mode**: Position Mode must be set to **One-Way Mode** (Hedge Mode is strictly rejected by the execution engine).
 2. **Permissions**: Enable **Read** and **Futures / Derivatives Trading** only.
-   - ⚠️ **NEVER enable Withdrawal or Transfer permissions.** Keys with withdrawal permissions are rejected by vault policy.
+   - **NEVER enable Withdrawal or Transfer permissions.** Keys with withdrawal permissions are rejected by vault policy.
 3. **IP Whitelisting**: Bind the API key strictly to your public egress IPv4 address (displayed on the `/onboarding` page).
 4. **Environment Selection**:
    - `Mainnet (Real Account)`: Real capital execution.
@@ -65,7 +65,7 @@ Access **Risk Calculator (`/risk`)** to adjust capital allocation policies.
 ### 3.1 Granular Risk Controls
 - **Session Equity**: Working capital balance in USDT assigned to the trading loop.
 - **Risk per Trade**: Configurable between **0.25% and 10.0%**.
-  - `SAFE` (≤ 2.0%): Standard institutional swing allocation.
+  - `SAFE` (<= 2.0%): Standard institutional swing allocation.
   - `CAUTION` (2.1% – 3.0%): Elevated volatility buffer.
   - `HIGH RISK` (> 3.0% or Leverage > 5x): Requires explicit user acknowledgement via confirmation checkbox.
 - **Max Leverage Cap**: Hard-capped between **1x and 25x** (Engine default recommends 2x–3x).
@@ -133,3 +133,38 @@ Before putting your laptop to sleep or closing the lid:
    - `SAFE TO CLOSE LAPTOP` (Green): Zero resting entry orders; all open positions have active server-side Stop-Loss orders.
    - `DO NOT CLOSE — ACTIVE ENTRY ORDERS` (Red): Entry orders are resting in the orderbook. Click **Pause All Entries** or stop the runner to cancel pending orders before closing the lid.
 2. The runner integrates `KeepAwakeController` to prevent operating system sleep while a trading loop is running.
+
+---
+
+## Chapter 6: Troubleshooting & Dashboard Reading Guide
+
+### 6.1 `BLOCKED_CIRCUIT_BREAKER` in Recent Trade History
+- **Cause**: The account-level or global `CircuitBreaker` blocked order dispatch. Historically, clicking **Stop Runner (Safe-Close)** tripped the account breaker (`"Safe-close requested (no new entries)."`), blocking subsequent runs until manually cleared.
+- **Resolution (`v2.0.1+`)**:
+  - Restarting the runner automatically clears a previous `Safe-close requested` trip.
+  - Critical trips (global Kill-Switch, daily drawdown limit, failed SL placement, or manual pause) are **never** auto-cleared. Check the **Note** column in **Recent Trade History**, click **Enable** on the **Connected Exchange Accounts** table (or **Reset Kill-Switch** for global trips), and verify exchange status before restarting.
+
+### 6.2 Interpreting `SL` Badges & Open Positions
+- **`-` (Blue / Neutral)**: No fill occurred (`filled_quantity == 0`, e.g., `BLOCKED_CIRCUIT_BREAKER`, `TIMED_OUT_UNFILLED`, `POST_ONLY_REJECTED`). No position is open or unprotected.
+- **`YES` / `YA` (Green)**: Position filled and server-side `reduceOnly` Stop-Loss is confirmed active.
+- **`CHECK` / `CEK` (Red)** or **`NO SL`** in **Open Trades / Positions**: An actual open position lacks confirmed SL protection. Inspect the venue immediately and attach a `reduceOnly` Stop-Loss or close the position.
+- **Source of Truth**: As of `v2.0.1`, **Open Trades / Positions** and `open_positions_count` synchronize directly from exchange `fetch_positions()` and `fetch_open_orders()`.
+
+### 6.3 Chart `ENTRY` / `TP` / `SL` / `MARK` Overlay Lines
+- Overlay lines are drawn **only** when a real position is open on the exchange **and** the displayed chart symbol matches that position's symbol.
+- Hypothetical candidate levels from `HOLD` or blocked evaluations are never rendered as active trades, and switching chart symbols automatically hides unrelated overlays.
+
+### 6.4 `DecryptionError: DEK authentication failed`
+- Occurs when an account was saved under temporary `ephemeral-v1` mode before setting a Master Passphrase, or when a different Master Passphrase was entered at startup.
+- Confirm the stored `key_version` without exposing any secrets:
+```bash
+uv run python -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.dandelion/dandelion.db')); print(c.execute('select account_id, exchange_id, key_version, revoked from encrypted_credentials').fetchall())"
+```
+- Delete any `ephemeral-v1` entries from the dashboard, relaunch with your persistent Master Passphrase (min 8 characters), and re-onboard the key so it is stored under `pass-v1`.
+
+### 6.5 `bybit fetchMarkPrices() is not supported yet`
+- Benign notice logged once (`INFO`) per runner lifecycle on venues where CCXT lacks a standalone `fetch_mark_price()` endpoint.
+- The runner automatically falls back to `funding_info.mark_price` or validated orderbook `mid_price` (`Decimal`) while still submitting exchange Stop-Loss orders with `triggerBy: "MarkPrice"`.
+
+### 6.6 `ExchangeNotAvailable` / `SSLCertVerificationError: Hostname mismatch`
+- Typically indicates ISP DNS hijacking redirecting exchange domains to a local block page (see **Section 2.2**). Enable **Cloudflare WARP (`1.1.1.1`)** or OS-level **DoH**, flush DNS, and update your exchange API key IP whitelist to match the new egress IP shown on `/onboarding`.
